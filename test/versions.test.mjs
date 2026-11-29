@@ -8,10 +8,12 @@ import { AGENT_VERSION, PANEL_VERSION, SCHEMA_VERSION } from '../host/version.js
 
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
 
-test('package, host and agent versions agree', () => {
+test('package follows the panel version, not the agent version', () => {
   assert.equal(pkg.version, PANEL_VERSION)
-  assert.equal(pkg.version, AGENT_VERSION)
   assert.equal(SCHEMA_VERSION, 2)
+  // The two are independent on purpose: see host/version.js. This assertion only
+  // guards against a typo that makes one of them obviously wrong.
+  assert.match(AGENT_VERSION, /^\d+\.\d+\.\d+$/)
 })
 
 test('the Go agent carries the shared version', () => {

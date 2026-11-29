@@ -66,8 +66,6 @@ export function makeRouteTable(service) {
   return makeRoutes({
     service,
     connection: () => undefined,
-    agentPath: join(ROOT, 'agent', 'agent.mjs'),
-    shellAgentPath: join(ROOT, 'agent', 'agent.sh'),
   })
 }
 

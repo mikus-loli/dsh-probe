@@ -5,6 +5,35 @@ are released together; their versions always match (`host/version.js` and
 `agent/go/version.go`). Entries that mention `agent.sh` / `agent.mjs` describe
 releases from before 0.4.0, when the agent was still a script.
 
+## 0.4.4 — 2026-11-29
+
+Audit pass: three stale references, a dead component, and a version policy that
+punished panel-only fixes.
+
+### Panel
+
+- `probe_manage`'s description still told the model to fetch
+  `/auth/dsh-probe/agent.sh`, a route that no longer exists.
+- `host/version.js` and `test/helpers.mjs` still spoke of the two scripts.
+- Delete `Sparkline.tsx` (unused since the theme port) and the six stylesheet
+  classes only it referenced.
+
+### Versions
+
+- `PANEL_VERSION` and `AGENT_VERSION` are now independent. They were forced to
+  match, so a panel-only patch (0.4.3) told every host its agent was out of date
+  and asked for a reinstall of a binary that had not changed. The release
+  workflow names assets from `agent/go/version.go` for the same reason.
+- Agent stays at 0.4.2; panel moves to 0.4.4.
+
+### CI
+
+- A new `agent` job runs `go vet`, `go test` and cross-compiles all four release
+  targets on every push. The armv7 breakage found earlier only surfaced at tag
+  time because nothing exercised the Go build in CI.
+- Go tests cover the parts that broke silently: uptime truncation (it reported 0
+  for months of releases), the CPU delta, memory parsing, and the arm asset name.
+
 ## 0.4.0 — 2026-11-29
 
 The panel becomes a reproduction of the Komari Mikus theme, and the agent becomes

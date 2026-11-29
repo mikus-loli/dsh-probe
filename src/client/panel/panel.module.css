@@ -232,9 +232,6 @@
   flex: none;
 }
 
-
-
-
 /* Pulse status dot */
 .dot {
   flex: none;
@@ -362,36 +359,6 @@
 
 .gaugeFill[data-tone='critical'] {
   background: linear-gradient(90deg, var(--probe-danger), #ff8a95);
-}
-
-/* ==========================================================================
-   Sparkline
-   ========================================================================== */
-
-.spark {
-  position: relative;
-  height: 34px;
-  flex: none;
-}
-
-.sparkLine {
-  fill: none;
-  stroke: var(--probe-chart-cpu);
-  stroke-width: 1.6;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  vector-effect: non-scaling-stroke;
-}
-
-.sparkArea { fill: url(#probeSparkFill); opacity: 0.18; }
-
-.sparkEmpty {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 100%;
-  font-size: 0.68rem;
-  color: var(--probe-text-tertiary);
 }
 
 .skeletonCard {
@@ -779,7 +746,6 @@
 }
 
 .chartGrid { stroke: var(--probe-chart-grid); stroke-width: 1; }
-.chartAxis { fill: var(--probe-chart-text); font-size: 10px; font-family: var(--probe-mono); }
 
 .chartLine {
   fill: none;
@@ -787,10 +753,7 @@
   stroke-linecap: round;
   stroke-linejoin: round;
   vector-effect: non-scaling-stroke;
-}
-
-.chartEmpty,
-.chartError {
+}.chartEmpty{
   display: flex;
   align-items: center;
   justify-content: center;
@@ -798,8 +761,6 @@
   font-size: 0.8rem;
   color: var(--probe-text-tertiary);
 }
-
-.chartError { color: var(--probe-danger); }
 
 .legend {
   display: flex;
@@ -1372,7 +1333,6 @@
   100% { transform: translateY(140px) rotate(360deg) scale(0.6); opacity: 0; }
 }
 
-
 @keyframes probeBounce {
   0%, 100% { transform: translateY(0); }
   50% { transform: translateY(-8px); }
@@ -1491,7 +1451,6 @@
   from { opacity: 0; transform: translateY(20px); }
   to { opacity: 1; transform: translateY(0); }
 }
-
 
 /* ==========================================================================
    Latency page
@@ -2046,4 +2005,14 @@
   margin: 0;
   font-size: 0.75rem;
   color: var(--probe-danger);
+}
+
+/* Empty chart placeholder in the latency trend. */
+.chartEmpty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 200px;
+  font-size: 0.8rem;
+  color: var(--probe-text-tertiary);
 }

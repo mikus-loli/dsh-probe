@@ -487,7 +487,7 @@ export function probeAlertsTool(service) {
 export function probeManageTool(service) {
   return defineTool({
     name: 'probe_manage',
-    description: 'Create, rename, re-tag, enable/disable, mute alerts, rotate the agent token of, or remove a monitored server; also test the alert webhook. The agent token is a credential: it authorizes metric reports for that host only. After adding a host, install the agent on that server from the Probe panel install card (or fetch /auth/dsh-probe/agent.sh and run it with the token).',
+    description: 'Create, rename, re-tag, enable/disable, mute alerts, rotate the agent token of, or remove a monitored server; also test the alert webhook. The agent token is a credential: it authorizes metric reports for that host only. After adding a host, install the agent on that server with the command the Probe panel shows in its install card (a one-liner that pulls the release binary from GitHub releases).',
     parameters: {
       action: { type: 'string', required: true, enum: ['add', 'update', 'remove', 'rotate_token', 'enable', 'disable', 'mute', 'unmute', 'test_notify'], description: 'Operation to perform. mute silences alerts for a window; unmute clears it; test_notify sends a test webhook.' },
       host: { type: 'string', description: 'Host id or exact name (required for every action except add and test_notify).' },

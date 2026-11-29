@@ -1,6 +1,13 @@
 # 升级方案
 
-面板端（DSH 插件）与 agent 端（`agent/go/`，编译为单个静态二进制）在同一个仓库、同一个版本号发布：`package.json`、`host/version.js` 与 `agent/go/version.go` 里的版本必须一致（`test/versions.test.mjs` 会检查）。
+面板端（DSH 插件）与 agent 端（`agent/go/`，编译为单个静态二进制）在同一个仓库发布，但**版本号是分开的**：
+
+| 版本 | 权威来源 | 什么时候改 |
+| --- | --- | --- |
+| 面板 `PANEL_VERSION` | `host/version.js`，与 `package.json` 一致 | 面板/宿主侧任何改动 |
+| agent `AGENT_VERSION` | `host/version.js`，与 `agent/go/version.go` 一致 | **只在 agent 代码改动时** |
+
+这样纯面板补丁不会把所有主机标成「可升级」、也不会逼它们重装一个没变的二进制。`test/versions.test.mjs` 会检查这两对各自一致。
 
 ## 版本从哪看
 
@@ -85,15 +92,16 @@ done
 ### 发布新版本
 
 ```sh
-# 三处版本号改成同一个值：package.json、host/version.js、agent/go/version.go
-node build.mjs && node --test test/*.test.mjs
+# 改版本号：package.json + host/version.js 的 PANEL_VERSION；
+# 只有 agent 代码变了才同步改 AGENT_VERSION 与 agent/go/version.go
+node build.mjs && node --test test/*.test.mjs && (cd agent/go && go test ./...)
 git commit -am "chore(release): v0.4.1"
 git tag v0.4.1 && git push origin main --tags
 ```
 
 tag 会触发 `.github/workflows/release.yml`：矩阵编译 linux amd64/arm64/arm7/386、生成
-`SHA256SUMS`、连同 Release Notes 一起发布。**版本号没对齐时测试会先失败**，避免发出去一个
-资产名对不上的版本。
+`SHA256SUMS`、连同 Release Notes 一起发布。资产名里的版本号取自 `agent/go/version.go`
+（而不是 tag），所以面板补丁版发布时，挂上去的仍是当前 agent 版本的正确命名产物。
 
 ## 兼容策略
 

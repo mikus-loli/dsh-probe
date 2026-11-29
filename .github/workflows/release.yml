@@ -43,11 +43,14 @@ jobs:
           GOARM: ${{ matrix.goarm }}
           CGO_ENABLED: '0'
         run: |
-          # The asset name embeds the tag so the agent can build its own download
-          # URL without an API call: .../v<version>/dsh-probe-agent_<ver>_<os>_<arch>
-          VERSION="${GITHUB_REF_NAME#v}"
+          # The asset name embeds the AGENT version, not the tag: a panel-only
+          # release must not publish binaries claiming a version they do not
+          # report, or the agent's own upgrade check would reject them. The agent
+          # builds its download URL as v<agent version>/dsh-probe-agent_<same>_*.
+          VERSION=$(sed -n 's/^const version = "\(.*\)"/\1/p' version.go)
           ARCH="${GOARCH}"
           if [ -n "${GOARM:-}" ]; then ARCH="arm${GOARM}"; fi
+          echo "building agent ${VERSION} for ${GOOS}/${ARCH}"
           go build -trimpath -ldflags '-s -w' -o "dsh-probe-agent_${VERSION}_${GOOS}_${ARCH}" .
       - uses: actions/upload-artifact@v4
         with:
