@@ -87,6 +87,21 @@ chmod 755 "$tmp"
 mv -f "$tmp" "$TARGET"
 "$TARGET" --version
 
+# The token goes in an environment file rather than `Environment=` lines in the
+# unit: unit properties are readable through the manager API, while a 0600 file
+# is not. The token still has to be readable by the service itself, which runs as
+# root, so root-only is the correct level.
+ENV_DIR=/etc/dsh-probe
+mkdir -p "$ENV_DIR"
+cat >"$ENV_DIR/agent.env" <<ENVEOF
+DSPROBE_SERVER=$SERVER
+DSPROBE_TOKEN=$TOKEN
+DSPROBE_NAME=$NAME
+DSPROBE_INTERVAL=$INTERVAL
+ENVEOF
+chmod 700 "$ENV_DIR"
+chmod 600 "$ENV_DIR/agent.env"
+
 cat >/etc/systemd/system/dsh-probe-agent.service <<UNIT
 [Unit]
 Description=DSH probe agent
@@ -94,10 +109,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-Environment=DSPROBE_SERVER=$SERVER
-Environment=DSPROBE_TOKEN=$TOKEN
-Environment="DSPROBE_NAME=$NAME"
-Environment=DSPROBE_INTERVAL=$INTERVAL
+EnvironmentFile=/etc/dsh-probe/agent.env
 ExecStart=$TARGET
 Restart=always
 RestartSec=5
@@ -106,7 +118,7 @@ RestartSec=5
 WantedBy=multi-user.target
 UNIT
 
-chmod 600 /etc/systemd/system/dsh-probe-agent.service
+chmod 644 /etc/systemd/system/dsh-probe-agent.service
 systemctl daemon-reload
 systemctl enable --now dsh-probe-agent
 echo "dsh-probe-agent: started; follow with: journalctl -u dsh-probe-agent -f"

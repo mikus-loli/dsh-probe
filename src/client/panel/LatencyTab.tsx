@@ -186,9 +186,15 @@ export function LatencyTab({ api, hosts }: { api: ProbeApi; hosts: Array<{ id: s
                       <td className={css.mono}>{ms(result.latest)}</td>
                       <td className={css.mono}>{ms(result.avg)}</td>
                       <td>
-                        <span className={`${css.badge} ${css.lossBadge}`} data-tone={lossTone(result.loss)}>
-                          {result.loss === null ? '—' : `${result.loss}%`}
-                        </span>
+                        {/* No samples yet is not "0% loss": show a dash without a
+                            pill, so an empty host does not read as healthy. */}
+                        {result.loss === null
+                          ? <span className={css.mono}>—</span>
+                          : (
+                            <span className={`${css.badge} ${css.lossBadge}`} data-tone={lossTone(result.loss)}>
+                              {result.loss}%
+                            </span>
+                          )}
                       </td>
                       <td className={css.mono}>{result.count}</td>
                       <td className={css.rowOpen}>

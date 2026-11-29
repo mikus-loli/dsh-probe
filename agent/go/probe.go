@@ -100,7 +100,12 @@ func publicIP() string {
 			continue
 		}
 		body, err := readLimited(response, 64)
-		if err != nil || net.ParseIP(body) == nil || strings.Contains(body, ":") {
+		if err != nil {
+			continue
+		}
+		// Accept IPv6 too: an IPv6-only host has no IPv4 egress to report, and
+		// the offline database resolves both families.
+		if parsed := net.ParseIP(body); parsed == nil || parsed.IsLoopback() || parsed.IsPrivate() {
 			continue
 		}
 		return body
