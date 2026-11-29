@@ -1020,26 +1020,33 @@ function HostDialog({ mode, host, api, onClose, onSaved }: {
  */
 const RELEASE_INSTALLER = 'https://raw.githubusercontent.com/mikus-loli/dsh-probe/main/install.sh'
 
-/** Build the install commands shown for one host. */
+/**
+ * Build the install commands shown for one host.
+ *
+ * Only the first block is a command to type: the installer downloads the
+ * release binary, verifies its checksum, writes the systemd unit and starts it.
+ * The other blocks are what an operator actually needs afterwards — how to check
+ * that it is alive, and where the pieces landed.
+ */
 function installCommands(origin: string, host: ProbeHost, intervalSec: number) {
   const base = origin.replace(/\/+$/, '')
-  const download = [
+  const install = [
     `curl -fsSL ${RELEASE_INSTALLER} \\`,
     `  | sudo DSPROBE_SERVER=${base} \\`,
     `      DSPROBE_TOKEN=${host.token} \\`,
     `      DSPROBE_NAME=${JSON.stringify(host.name)} \\`,
     `      DSPROBE_INTERVAL=${intervalSec} sh`,
   ].join('\n')
+  const verify = [
+    'dsh-probe-agent --version',
+    'systemctl status dsh-probe-agent --no-pager',
+    'journalctl -u dsh-probe-agent -f',
+  ].join('\n')
   const upgrade = [
     `curl -fsSL ${RELEASE_INSTALLER} \\`,
     `  | sudo DSPROBE_SERVER=${base} DSPROBE_TOKEN=${host.token} sh`,
   ].join('\n')
-  return {
-    download,
-    run: 'The installer downloads the release binary and starts it; it reports immediately.',
-    systemd: 'The installer writes /etc/systemd/system/dsh-probe-agent.service and enables it.',
-    upgrade,
-  }
+  return { install, verify, upgrade, files: tt('install.files') }
 }
 
 /** The agent install dialog: origin, token, and copyable commands. */
@@ -1071,7 +1078,7 @@ function InstallDialog({ host, settings, api, latestAgent, onClose, onHostChange
   const originValue = origin.trim().replace(/\/+$/, '')
   const originValid = /^https?:\/\/\S+$/.test(originValue)
   const commands = installCommands(originValue, host, intervalSec)
-  const all = `# 1. download\n${commands.download}\n\n# 2. foreground test\n${commands.run}\n\n# 3. systemd\n${commands.systemd}`
+  const all = `# install\n${commands.install}\n\n# verify\n${commands.verify}`
     + (host.agentOutdated ? `\n\n# upgrade\n${commands.upgrade}` : '')
 
   const rotate = (): void => {
@@ -1148,9 +1155,9 @@ function InstallDialog({ host, settings, api, latestAgent, onClose, onHostChange
           )}
           {originValid && (
             <>
-              <CommandBlock title={tt('install.step1')} text={commands.download} />
-              <CommandBlock title={tt('install.step2')} text={commands.run} />
-              <CommandBlock title={tt('install.step3')} text={commands.systemd} />
+              <CommandBlock title={tt('install.step1')} text={commands.install} />
+              <CommandBlock title={tt('install.step2')} text={commands.verify} />
+              <p className={css.hint}>{commands.files}</p>
             </>
           )}
           {error !== null && <div className={css.errorBar} role="alert">{tt('error.action', { message: error })}</div>}

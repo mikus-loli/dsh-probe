@@ -1084,7 +1084,7 @@
   flex-direction: column;
   gap: 16px;
   width: min(600px, calc(100vw - 40px));
-  max-height: calc(100vh - 80px);
+  max-height: calc(100vh - 40px);
   overflow: hidden;
   background: var(--probe-bg-card);
   border: 1px solid var(--probe-border);
