@@ -58,6 +58,7 @@ dsh plugin --profile web add github:mikus-loli/dsh-probe
 - **趋势**：最近 1 小时的原始采样（内存环形缓冲）+ 每分钟一档、保留 7 天的磁盘历史（可调 1–30 天）。
 - **告警**：CPU / 内存 / 磁盘 / 每核负载持续超过阈值、或主机停止上报时触发；恢复后自动解除。规则、阈值、持续时长在「设置」里改；支持按主机「静默 1 小时」（维护窗口，期间照常收集指标但不告警）。
 - **Webhook 通知**：设置里填一个 http/https 地址，告警开始/解除时 POST 一条 JSON（事件、主机、规则、数值、消息），可「发送测试」验证；由宿主进程直接请求，可指向内网或本机服务（如飞书/钉钉的中转 bot）。
+- **远程终端 / 命令 / 文件**：在面板「管理台 → 终端」开一个真正的 PTY shell（xterm.js 渲染，`vim`、`top`、颜色都正常），它走一条独立的 WebSocket：面板下发 `agent.terminal.request`，agent 自己连上来，两端之间是二进制字节流 + 文本控制帧（`resize` / `terminate`）；断线后 shell 保留 5 分钟可重连。另外还有一次性的 `sh -c` 命令通道和远程文件管理（列目录 / 读 / 写 / 删除）。
 - **给智能体的工具**：`probe_list`、`probe_status`、`probe_history`、`probe_alerts`、`probe_manage`。面板上的增删改与工具调用走同一套 Host 操作；`probe_manage` 还能静默/取消静默主机（`mute` / `unmute`）并测试 Webhook（`test_notify`）。
 
 ## 使用

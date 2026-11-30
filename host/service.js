@@ -344,38 +344,37 @@ export class ProbeService {
   /**
    * Open a terminal session on a host.
    *
-   * The agent is told to start one through an event; it then long-polls for input
-   * on the agent channel. The session id is the only handle the browser needs.
+   * The session is registered here, then the agent is told about it; the agent
+   * dials the terminal socket with the same id and the page dials the other half,
+   * which is what turns the id into a bridged PTY.
    * @param {string} id - host id.
    */
   openTerminal(id) {
     const host = this.store.find(id)
     if (host === undefined) throw new ProbeError('host not found', 404)
-    const session = terminalSessions.open(id)
-    enqueueEvent(id, 'agent.terminal.open', { sessionId: session.id, shell: '/bin/sh' })
-    return { id: session.id, hostId: id }
+    const session = terminalSessions.create(id)
+    // Komari's method and parameter name; the session id doubles as the request
+    // id the agent echoes on its terminal socket.
+    enqueueEvent(id, 'agent.terminal.request', { request_id: session.id, sessionId: session.id })
+    return session
   }
 
-  /** Output accumulated after `since` for one session. */
-  readTerminal(sessionId, since) {
-    const session = terminalSessions.get(sessionId)
-    if (session === undefined) throw new ProbeError('unknown session', 404)
-    return terminalSessions.read(session, since)
+  /** One session's public state. */
+  terminalSession(sessionId) {
+    return terminalSessions.describe(sessionId)
   }
 
-  /** Send keystrokes to one session. */
-  writeTerminal(sessionId, input) {
-    const session = terminalSessions.get(sessionId)
-    if (session === undefined) throw new ProbeError('unknown session', 404)
-    terminalSessions.pushInput(session, input)
-    return { ok: true }
+  /** Sessions belonging to one host, newest last. */
+  terminalSessions(id) {
+    const host = this.store.find(id)
+    if (host === undefined) throw new ProbeError('host not found', 404)
+    return terminalSessions.forHost(id).map(session => terminalSessions.describe(session.id))
   }
 
-  /** Close one session (the agent stops its shell). */
+  /** Close one session (the agent's shell is killed). */
   closeTerminal(sessionId) {
-    const session = terminalSessions.get(sessionId)
-    if (session === undefined) throw new ProbeError('unknown session', 404)
-    terminalSessions.close(session)
+    if (terminalSessions.get(sessionId) === undefined) throw new ProbeError('unknown session', 404)
+    terminalSessions.close(sessionId)
     return { ok: true }
   }
 

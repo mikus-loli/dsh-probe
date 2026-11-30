@@ -20,8 +20,9 @@ import { createChannel } from './channel.js'
 import { captureConnection } from './connection-trust.js'
 import { MetricsHub } from './metrics.js'
 import { WebhookNotifier } from './notifier.js'
-import { makeRoutes } from './routes.js'
+import { makeRoutes, PROBE_PATHS } from './routes.js'
 import { createRpc, RPC_PATH } from './rpc.js'
+import { makeTerminalUpgrades } from './terminal-sockets.js'
 import { ProbeService } from './service.js'
 import { ProbeStore } from './store.js'
 import { probeTools, PROBE_TOOL_NAMES } from './tools.js'
@@ -107,6 +108,13 @@ export function apply(ctx, config) {
   // two paths cannot drift.
   const rpc = createRpc({ service, log })
   const channel = createChannel({ path: RPC_PATH, service, rpc, log })
+  const terminals = makeTerminalUpgrades({
+    service,
+    connection,
+    terminalAgentPath: PROBE_PATHS.terminalAgent,
+    terminalBrowserPath: PROBE_PATHS.terminalBrowser,
+    log,
+  })
 
   // The agent sources live beside the plugin package (agent/), not inside it:
   // they are the "agent end" of the project and are served unchanged.
@@ -125,12 +133,18 @@ export function apply(ctx, config) {
     // and once for the upgrade, because the web server keeps the two tables
     // apart.
     disposers.push(ctx.webServer.registerUpgrade({ path: RPC_PATH, handler: (req, socket, head) => channel.upgrade(req, socket, head) }))
+    for (const route of terminals.routes) {
+      disposers.push(ctx.webServer.registerUpgrade({ path: route.path, handler: (req, socket, head) => route.handler(req, socket, head) }))
+    }
     return () => {
       for (const dispose of disposers) dispose()
     }
   }, 'dsh-probe: routes')
 
-  ctx.effect(() => () => channel.close(), 'dsh-probe: agent channel')
+  ctx.effect(() => () => {
+    channel.close()
+    terminals.close()
+  }, 'dsh-probe: agent channel')
 
   ctx.effect(() => {
     const disposers = tools.map(tool => ctx.tools.register(tool))

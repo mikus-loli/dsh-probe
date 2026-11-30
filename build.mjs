@@ -191,6 +191,28 @@ function themeBundlePlugin(scope) {
   }
 }
 
+/**
+ * Expose a vendored stylesheet as a string instead of a CSS module.
+ *
+ * The terminal bundle needs xterm's own stylesheet verbatim: its class names
+ * (`.xterm-screen`, `.xterm-helper-textarea`, …) are an API, so the CSS-module
+ * prefixing that everything else in this panel gets would break it. Importing
+ * `*.css` normally makes esbuild emit a separate file, which the module-loader
+ * wrapper cannot ship, so the text is inlined here and injected once by the
+ * component that uses it.
+ */
+function vendoredCssPlugin() {
+  return {
+    name: 'dsh-vendored-css',
+    setup(b) {
+      b.onLoad({ filter: /[\\/]xterm[\\/]css[\\/]xterm\.css$/ }, async args => {
+        const source = await readFile(args.path, 'utf8')
+        return { contents: `export default ${JSON.stringify(source)};`, loader: 'js', watchFiles: [args.path] }
+      })
+    },
+  }
+}
+
 /** Inline a small binary asset as a data URI, keeping the bundle self-contained. */
 function assetPlugin() {
   return {
@@ -254,7 +276,7 @@ const result = await build({
   legalComments: 'none',
   minify: false,
   logLevel: 'info',
-  plugins: [cssModulePlugin(), themeBundlePlugin('[data-dsh-probe-view] .probe-theme'), assetPlugin()],
+  plugins: [cssModulePlugin(), themeBundlePlugin('[data-dsh-probe-view] .probe-theme'), vendoredCssPlugin(), assetPlugin()],
 })
 
 const jsOutput = result.outputFiles.find(file => file.path.endsWith('.js')) ?? result.outputFiles[0]

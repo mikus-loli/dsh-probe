@@ -6,6 +6,46 @@ ship in the same repository but carry independent versions (`host/version.js` an
 of date. Entries that mention `agent.sh` / `agent.mjs` describe releases from
 before 0.4.0, when the agent was still a script.
 
+## 0.7.0 — 2026-12-01
+
+The terminal becomes a real PTY over its own WebSocket, copied from Komari's
+`terminal/` package, and the page renders it with xterm.js.
+
+### Agent
+
+- `agent.terminal.request` (Komari's method and `request_id` parameter) now
+  starts a **PTY** via `creack/pty` instead of a pipe pair, so prompts, colours,
+  `vim` and `top` work. The shell comes from `/etc/passwd` with the same
+  fallbacks upstream uses.
+- Each session dials its own `/auth/dsh-probe/terminal?token=…&id=…` socket:
+  binary frames are terminal bytes, text frames are `ready` / `resize` /
+  `terminate`. Terminal traffic never shares the reporting socket.
+- A dropped socket keeps the shell for 5 minutes and redials, so a network blip
+  does not kill a running build; an explicit `terminate` kills the process group
+  instead of waiting out that window.
+- New dependency: `github.com/creack/pty` (compile-time only).
+
+### Panel
+
+- `host/terminal.js` is now the socket bridge: it pairs the agent's socket with
+  the page's, buffers output for a page that has not attached yet, and keeps a
+  session alive for 5 minutes when either end drops.
+- `host/terminal-sockets.js` owns both upgrades: the agent half authenticated by
+  the host token (and bound to the session's host), the browser half by the
+  panel's loopback / connection-trust fence.
+- The long-poll endpoints (`GET`/`POST /api/dsh-probe/terminal/<id>`) are gone.
+  The panel API now only creates, lists and closes sessions.
+- The page connects with xterm.js: keystrokes are binary frames, resize is a
+  `resize` control frame, and the fit addon keeps the grid matched to the pane.
+  xterm's stylesheet is inlined by the build so its class names stay untouched.
+
+### Tests
+
+- Ten bridge tests (pairing, host binding, buffering, control frames, reattach)
+  and two handshake tests (token, host mismatch, loopback fence).
+- A Go test drives the whole agent half against a stand-in panel: real `/bin/bash`
+  PTY, resize, a typed command, output read back.
+
 ## 0.6.0 — 2026-12-01
 
 The agent channel becomes a real WebSocket, copied from Komari: JSON-RPC 2.0 on

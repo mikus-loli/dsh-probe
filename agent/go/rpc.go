@@ -29,11 +29,11 @@ const (
 	methodFileResult = "agent.file.result"
 
 	// Server-to-agent methods.
-	methodExec          = "agent.exec"
-	methodPing          = "agent.ping"
-	methodFile          = "agent.file"
-	methodTerminalOpen  = "agent.terminal.open"
-	methodSwitchVersion = "agent.switchVersion"
+	methodExec            = "agent.exec"
+	methodPing            = "agent.ping"
+	methodFile            = "agent.file"
+	methodTerminalRequest = "agent.terminal.request"
+	methodSwitchVersion   = "agent.switchVersion"
 )
 
 // rpcRequest is one JSON-RPC message in either direction. ID stays raw so a

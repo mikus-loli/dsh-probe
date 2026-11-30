@@ -346,16 +346,17 @@ func (a *agent) handleEvent(item event) {
 			a.postResult(methodFileResult, result)
 			fmt.Printf("dsh-probe-agent: file %s %v (ok=%v)\n", op, item.Params["path"], result.OK)
 		}()
-	case methodTerminalOpen:
-		sessionID, _ := item.Params["sessionId"].(string)
-		shell, _ := item.Params["shell"].(string)
-		if sessionID == "" {
+	case methodTerminalRequest:
+		// Komari names the parameter `request_id`; the panel sends the session id
+		// under both names so a copy of either side stays compatible.
+		requestID, _ := item.Params["request_id"].(string)
+		if requestID == "" {
+			requestID, _ = item.Params["sessionId"].(string)
+		}
+		if requestID == "" {
 			return
 		}
-		go func() {
-			startTerminal(sessionID, shell)
-			fmt.Printf("dsh-probe-agent: terminal session %s opened\n", sessionID[:8])
-		}()
+		go startTerminal(requestID)
 	case methodExec:
 		eventID, _ := item.Params["eventId"].(string)
 		command, _ := item.Params["command"].(string)

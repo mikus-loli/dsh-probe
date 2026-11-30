@@ -1,18 +1,47 @@
 package main
 
+// The terminal channel, copied from Komari's `terminal/` package.
+//
+// One session is one PTY and one dedicated WebSocket: the panel asks for a
+// session over the control socket (`agent.terminal.request`), the agent dials
+// the terminal socket itself, and from then on the two ends exchange bytes in
+// binary frames and control JSON in text frames. Terminal traffic never shares
+// the reporting socket, so a `yes` loop cannot delay a report.
+//
+// A PTY is what makes this a real terminal: `vim`, `top`, colours and the shell
+// prompt all work, which a line-oriented pipe cannot do.
+
 import (
-	"bytes"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
-	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
+
+	"github.com/creack/pty"
+	"github.com/gorilla/websocket"
 )
+
+const (
+	// terminalRetention is how long a PTY survives its socket dropping, so a
+	// network blip does not kill a running build.
+	terminalRetention = 5 * time.Minute
+	// terminalPingInterval is the keepalive on the terminal socket.
+	terminalPingInterval = 30 * time.Second
+	// terminalWriteWait bounds one frame write.
+	terminalWriteWait = 10 * time.Second
+)
+
+// terminalPath is the agent half of a terminal session.
+const terminalPath = "/auth/dsh-probe/terminal"
 
 // Set once in main so background workers can reach the panel.
 var (
@@ -20,205 +49,316 @@ var (
 	agentToken  string
 )
 
-// terminalPath is the agent half of a terminal session.
-const terminalPath = "/auth/dsh-probe/terminal"
+// controlMessage is the JSON half of the terminal protocol. Unknown types are
+// ignored, which is the whole forward-compatibility contract.
+type controlMessage struct {
+	Type string `json:"type"`
+	Cols int    `json:"cols,omitempty"`
+	Rows int    `json:"rows,omitempty"`
+}
 
-// terminalWait matches the panel's long-poll hold time.
-const terminalWait = 15 * time.Second
-
-// terminalSessions tracks running shells so a closed session cannot leak one.
-var (
-	terminalMu       sync.Mutex
-	terminalSessions = map[string]chan struct{}{}
+const (
+	controlReady     = "ready"
+	controlResize    = "resize"
+	controlTerminate = "terminate"
 )
 
-// startTerminal spawns a shell for one session and pumps it through the panel.
-//
-// The agent cannot be dialled, so the pump is two long polls per cycle: ask the
-// panel for input (it holds the request open until the operator types or the wait
-// expires) and post back whatever the shell printed since the last cycle. A 15s
-// wait means an idle session costs four requests a minute.
-func startTerminal(sessionID, shell string) {
-	if sessionID == "" {
+// terminalSessions keeps one live PTY per request id so a duplicate request
+// cannot open a second shell.
+var (
+	terminalMu       sync.Mutex
+	terminalSessions = map[string]struct{}{}
+)
+
+// startTerminal opens a PTY for one request and pumps it until the shell ends.
+func startTerminal(requestID string) {
+	if requestID == "" {
 		return
 	}
 	terminalMu.Lock()
-	if _, exists := terminalSessions[sessionID]; exists {
+	if _, exists := terminalSessions[requestID]; exists {
 		terminalMu.Unlock()
 		return
 	}
-	stop := make(chan struct{})
-	terminalSessions[sessionID] = stop
+	terminalSessions[requestID] = struct{}{}
 	terminalMu.Unlock()
+	defer func() {
+		terminalMu.Lock()
+		delete(terminalSessions, requestID)
+		terminalMu.Unlock()
+	}()
 
+	shell := shellPath()
+	cmd := exec.Command(shell)
+	cmd.Env = append(os.Environ(),
+		"TERM=xterm-256color",
+		"COLORTERM=truecolor",
+		"LANG=C.UTF-8",
+		"LC_ALL=C.UTF-8",
+	)
+	// StartWithSize gives the PTY a sane geometry before the browser reports its
+	// own, so the first prompt is not one character wide.
+	file, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: 80, Rows: 24})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "dsh-probe-agent: terminal: cannot start %s: %v\n", shell, err)
+		return
+	}
+
+	session := &ptySession{id: requestID, file: file, cmd: cmd}
+	// The reaper closes the PTY when the shell ends, which unblocks the reader
+	// and tells the pump the session is over rather than merely disconnected.
 	go func() {
-		defer func() {
-			terminalMu.Lock()
-			delete(terminalSessions, sessionID)
-			terminalMu.Unlock()
-		}()
-		if shell == "" {
-			shell = "/bin/sh"
-		}
+		_ = cmd.Wait()
+		session.exited.Store(true)
+		_ = file.Close()
+	}()
 
-		cmd := exec.Command(shell)
-		cmd.Env = append(os.Environ(), "TERM=xterm-256color")
-		stdin, err := cmd.StdinPipe()
+	fmt.Printf("dsh-probe-agent: terminal %s: %s started\n", shortID(requestID), shell)
+	session.run()
+	if !session.exited.Load() {
+		// Still alive (socket lost for good): take the whole process group down.
+		killGroup(cmd)
+	}
+	fmt.Printf("dsh-probe-agent: terminal %s: closed\n", shortID(requestID))
+}
+
+// ptySession is one shell and the socket currently attached to it.
+type ptySession struct {
+	id     string
+	file   *os.File
+	cmd    *exec.Cmd
+	exited atomic.Bool
+	// terminated means the operator closed the session: the shell must go, not
+	// wait out the retention window.
+	terminated atomic.Bool
+}
+
+// run dials the panel and pumps until the shell exits.
+//
+// When the socket drops the shell is kept for terminalRetention and the dial is
+// retried: the panel's session id stays valid, so the operator reattaches to the
+// same shell instead of losing their work.
+func (s *ptySession) run() {
+	deadline := time.Now().Add(terminalRetention)
+	attached := false
+	for !s.exited.Load() && !s.terminated.Load() && time.Now().Before(deadline) {
+		conn, err := s.dial()
 		if err != nil {
-			logTerminal(sessionID, "failed to open stdin: "+err.Error())
+			if !attached {
+				fmt.Fprintf(os.Stderr, "dsh-probe-agent: terminal %s: connect failed: %v\n", shortID(s.id), err)
+				return
+			}
+			time.Sleep(2 * time.Second)
+			continue
+		}
+		attached = true
+		s.pump(conn)
+		_ = conn.Close()
+		if s.exited.Load() || s.terminated.Load() {
 			return
 		}
-		output := &lineBuffer{}
-		cmd.Stdout = output
-		cmd.Stderr = output
-		if err := cmd.Start(); err != nil {
-			logTerminal(sessionID, "failed to start shell: "+err.Error())
-			return
+		deadline = time.Now().Add(terminalRetention)
+		fmt.Printf("dsh-probe-agent: terminal %s: detached, keeping the shell for %s\n", shortID(s.id), terminalRetention)
+		time.Sleep(2 * time.Second)
+	}
+}
+
+// dial opens the terminal socket for this session.
+func (s *ptySession) dial() (*websocket.Conn, error) {
+	parsed, err := url.Parse(agentServer)
+	if err != nil {
+		return nil, err
+	}
+	switch parsed.Scheme {
+	case "http":
+		parsed.Scheme = "ws"
+	case "https":
+		parsed.Scheme = "wss"
+	default:
+		return nil, fmt.Errorf("unsupported scheme %q", parsed.Scheme)
+	}
+	parsed.Path = terminalPath
+	query := parsed.Query()
+	query.Set("token", agentToken)
+	query.Set("id", s.id)
+	parsed.RawQuery = query.Encode()
+
+	dialer := &websocket.Dialer{
+		HandshakeTimeout: 15 * time.Second,
+		Proxy:            http.ProxyFromEnvironment,
+		NetDialContext:   (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+	}
+	if env("DSPROBE_INSECURE", "") == "1" {
+		dialer.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
+	conn, response, err := dialer.Dial(parsed.String(), nil)
+	if err != nil {
+		if response != nil {
+			_ = response.Body.Close()
+			return nil, fmt.Errorf("%s", response.Status)
 		}
+		return nil, err
+	}
+	return conn, nil
+}
 
-		closeSession := func() {
-			_ = cmd.Process.Kill()
-			_, _ = cmd.Process.Wait()
-		}
-		defer closeSession()
+// pump copies bytes both ways until the socket or the shell ends.
+func (s *ptySession) pump(conn *websocket.Conn) {
+	var writeMu sync.Mutex
+	write := func(kind int, data []byte) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = conn.SetWriteDeadline(time.Now().Add(terminalWriteWait))
+		return conn.WriteMessage(kind, data)
+	}
 
-		// Without a PTY the shell prints no prompt, so say hello explicitly —
-		// otherwise the pane looks hung until the operator types something.
-		postTerminal(sessionID, fmt.Sprintf("\r\n# connected to %s — line-oriented shell (no PTY)\r\n", readHostname()), false)
+	// Tell the browser the shell is live; the panel forwards this to the page.
+	_ = write(websocket.TextMessage, mustJSON(controlMessage{Type: controlReady}))
 
-		// The shell outlives the poll loop only if the panel stops answering.
-		done := make(chan struct{})
-		go func() {
-			_ = cmd.Wait()
-			close(done)
-		}()
+	done := make(chan struct{})
+	var once sync.Once
+	finish := func() { once.Do(func() { close(done) }) }
 
+	// PTY -> socket.
+	go func() {
+		buffer := make([]byte, 32*1024)
 		for {
-			select {
-			case <-stop:
-				return
-			case <-done:
-				postTerminal(sessionID, output.take(), true)
-				return
-			default:
-			}
-
-			// Flush whatever the shell produced while we were waiting.
-			if chunk := output.take(); chunk != "" {
-				postTerminal(sessionID, chunk, false)
-			}
-
-			input, closed, err := pollTerminalInput(sessionID)
-			if err != nil {
-				// A transient failure should not kill the shell; report and retry.
-				time.Sleep(2 * time.Second)
-				continue
-			}
-			if closed {
-				return
-			}
-			if input != "" {
-				if _, err := io.WriteString(stdin, input); err != nil {
-					postTerminal(sessionID, output.take(), true)
+			read, err := s.file.Read(buffer)
+			if read > 0 {
+				if writeErr := write(websocket.BinaryMessage, buffer[:read]); writeErr != nil {
+					finish()
 					return
 				}
-				// Give the shell a moment to answer, then return the output in the
-				// same cycle: waiting for the next long poll would add up to 15s of
-				// latency to every command.
-				time.Sleep(180 * time.Millisecond)
-				if chunk := output.take(); chunk != "" {
-					postTerminal(sessionID, chunk, false)
+			}
+			if err != nil {
+				finish()
+				return
+			}
+		}
+	}()
+
+	// Keepalive.
+	go func() {
+		ticker := time.NewTicker(terminalPingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				writeMu.Lock()
+				err := conn.WriteMessage(websocket.PingMessage, nil)
+				writeMu.Unlock()
+				if err != nil {
+					finish()
+					return
 				}
 			}
 		}
 	}()
+
+	// socket -> PTY.
+	go func() {
+		defer finish()
+		for {
+			kind, data, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			if kind == websocket.BinaryMessage {
+				if _, writeErr := s.file.Write(data); writeErr != nil {
+					return
+				}
+				continue
+			}
+			var control controlMessage
+			if json.Unmarshal(data, &control) != nil {
+				continue
+			}
+			switch control.Type {
+			case controlResize:
+				if control.Cols > 0 && control.Rows > 0 {
+					_ = pty.Setsize(s.file, &pty.Winsize{Cols: uint16(control.Cols), Rows: uint16(control.Rows)})
+				}
+			case controlTerminate:
+				// The operator closed the terminal: kill the shell instead of
+				// keeping it for a reattach nobody is waiting for.
+				s.terminated.Store(true)
+				return
+			}
+		}
+	}()
+
+	<-done
+}
+
+// killGroup takes down the shell and everything it started.
+func killGroup(cmd *exec.Cmd) {
+	if cmd.Process == nil {
+		return
+	}
+	// pty.Start puts the child in its own session, so its process group id is
+	// its pid and a negative pid reaches every descendant.
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
 }
 
 // stopAllTerminals ends every session, called on shutdown.
 func stopAllTerminals() {
 	terminalMu.Lock()
 	defer terminalMu.Unlock()
-	for id, stop := range terminalSessions {
-		close(stop)
-		delete(terminalSessions, id)
-	}
+	terminalSessions = map[string]struct{}{}
 }
 
-// pollTerminalInput performs one long poll for operator input.
-func pollTerminalInput(sessionID string) (input string, closed bool, err error) {
-	endpoint := fmt.Sprintf("%s%s/%s", agentServer, terminalPath, url.PathEscape(sessionID))
-	request, err := http.NewRequest(http.MethodGet, endpoint, nil)
+// shellPath is the operator's login shell, with the same fallbacks Komari uses.
+func shellPath() string {
+	if shell := shellFromPasswd(); shell != "" {
+		return shell
+	}
+	for _, candidate := range []string{"/bin/bash", "/usr/bin/bash", "/bin/sh"} {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	return "/bin/sh"
+}
+
+// shellFromPasswd reads the current user's shell out of /etc/passwd.
+func shellFromPasswd() string {
+	raw, err := os.ReadFile("/etc/passwd")
 	if err != nil {
-		return "", false, err
+		return ""
 	}
-	request.Header.Set("x-probe-token", agentToken)
+	uid := fmt.Sprint(os.Getuid())
+	for _, line := range strings.Split(string(raw), "\n") {
+		fields := strings.Split(line, ":")
+		if len(fields) < 7 || fields[2] != uid {
+			continue
+		}
+		shell := strings.TrimSpace(fields[6])
+		if shell == "" || strings.HasSuffix(shell, "nologin") || strings.HasSuffix(shell, "false") {
+			return ""
+		}
+		if _, statErr := os.Stat(shell); statErr != nil {
+			return ""
+		}
+		return shell
+	}
+	return ""
+}
 
-	client := &http.Client{Timeout: terminalWait + 10*time.Second}
-	response, err := client.Do(request)
+// shortID is the first eight characters of a session id, for log lines.
+func shortID(id string) string {
+	if len(id) <= 8 {
+		return id
+	}
+	return id[:8]
+}
+
+// mustJSON marshals a control message; the values are small and fixed-shape.
+func mustJSON(value any) []byte {
+	raw, err := json.Marshal(value)
 	if err != nil {
-		return "", false, err
+		return []byte("{}")
 	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return "", false, fmt.Errorf("terminal poll: HTTP %d", response.StatusCode)
-	}
-	var body struct {
-		Input  string `json:"input"`
-		Closed bool   `json:"closed"`
-	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, 64*1024)).Decode(&body); err != nil {
-		return "", false, err
-	}
-	return body.Input, body.Closed, nil
-}
-
-// postTerminal sends accumulated output back to the panel.
-func postTerminal(sessionID, output string, closed bool) {
-	if output == "" && !closed {
-		return
-	}
-	endpoint := fmt.Sprintf("%s%s/%s", agentServer, terminalPath, url.PathEscape(sessionID))
-	payload, err := json.Marshal(map[string]any{"output": output, "closed": closed})
-	if err != nil {
-		return
-	}
-	request, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return
-	}
-	request.Header.Set("content-type", "application/json")
-	request.Header.Set("x-probe-token", agentToken)
-	client := &http.Client{Timeout: 10 * time.Second}
-	if response, err := client.Do(request); err == nil {
-		response.Body.Close()
-	}
-}
-
-// logTerminal surfaces a session failure in the shell's own output.
-func logTerminal(sessionID, message string) {
-	postTerminal(sessionID, "\r\n"+message+"\r\n", true)
-}
-
-// lineBuffer collects shell output until the pump drains it.
-type lineBuffer struct {
-	mu   sync.Mutex
-	data strings.Builder
-}
-
-func (b *lineBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	// Cap one burst: a `yes` loop would otherwise grow this without bound.
-	if b.data.Len() < 256*1024 {
-		b.data.Write(p)
-	}
-	return len(p), nil
-}
-
-func (b *lineBuffer) take() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	out := b.data.String()
-	b.data.Reset()
-	return out
+	return raw
 }

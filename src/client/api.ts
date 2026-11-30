@@ -337,19 +337,16 @@ export class ProbeApi {
     )
   }
 
-  /** Output accumulated since an offset, plus the new offset. */
-  async readTerminal(id: string, since: number): Promise<{ data: string; seq: number; closed: boolean }> {
-    return request<{ data: string; seq: number; closed: boolean }>(
-      `/terminal/${encodeURIComponent(id)}?since=${since}`,
-    )
-  }
-
-  /** Send keystrokes (normally one line ending in a newline). */
-  async writeTerminal(id: string, input: string): Promise<void> {
-    await request(`/terminal/${encodeURIComponent(id)}`, {
-      method: 'POST',
-      body: JSON.stringify({ input }),
-    })
+  /**
+   * The browser half of a terminal session.
+   *
+   * The panel is a switch between this socket and the agent's, so the URL is all
+   * the page needs: binary frames are the terminal, text frames are control.
+   * @param id - session id from {@link openTerminal}.
+   */
+  terminalSocketUrl(id: string): string {
+    const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+    return `${scheme}//${window.location.host}${BASE}/terminal?id=${encodeURIComponent(id)}`
   }
 
   /** Close one session. */

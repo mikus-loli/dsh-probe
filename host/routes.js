@@ -20,7 +20,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { connectionAdmits } from './connection-trust.js'
-import * as terminal from './terminal.js'
 import { readJsonBody, readTextBody, writeJson } from './http.js'
 import { RPC_ERROR, RPC_PATH, errorResponse, parseEnvelope } from './rpc.js'
 import { isLoopbackRequest } from './loopback.js'
@@ -34,8 +33,10 @@ export const PROBE_PATHS = {
   rpc: '/auth/dsh-probe/rpc',
   /** Country flags, one SVG per ISO 3166-1 alpha-2 code. */
   flags: '/auth/dsh-probe/flags',
-  /** Agent-side terminal channel, one per session. */
-  terminal: '/auth/dsh-probe/terminal',
+  /** Agent-side terminal socket, one per session. */
+  terminalAgent: '/auth/dsh-probe/terminal',
+  /** Browser-side terminal socket, one per session. */
+  terminalBrowser: '/api/dsh-probe/terminal',
   version: '/auth/dsh-probe/version.json',
 }
 
@@ -109,23 +110,26 @@ async function dispatch(req, res, service, method, rest, url) {
     return
   }
 
-  // /hosts/<id>/terminal — open a session; /terminal/<sid> — read/write/close
+  // /hosts/<id>/terminal — list sessions, or open one. The terminal itself runs
+  // over WebSockets, so this endpoint only creates and describes sessions.
   if (segments[0] === 'hosts' && segments[2] === 'terminal' && segments.length === 3) {
-    if (method !== 'POST') throw new ProbeError('method not allowed', 405)
-    writeJson(res, 201, service.openTerminal(segments[1]))
-    return
-  }
-  if (segments[0] === 'terminal' && segments.length === 2) {
-    const id = segments[1]
     if (method === 'GET') {
-      const since = Number(url.searchParams.get('since') ?? 0)
-      writeJson(res, 200, service.readTerminal(id, Number.isFinite(since) ? since : 0))
+      writeJson(res, 200, { sessions: service.terminalSessions(segments[1]) })
       return
     }
     if (method === 'POST') {
-      const body = await readJsonBody(req, 16 * 1024)
-      if (body === null) throw new ProbeError('invalid JSON body')
-      writeJson(res, 200, service.writeTerminal(id, String(body.input ?? '')))
+      writeJson(res, 201, service.openTerminal(segments[1]))
+      return
+    }
+    throw new ProbeError('method not allowed', 405)
+  }
+  // /terminal/<sid> — describe or close one session
+  if (segments[0] === 'terminal' && segments.length === 2) {
+    const id = segments[1]
+    if (method === 'GET') {
+      const session = service.terminalSession(id)
+      if (session === undefined) throw new ProbeError('unknown session', 404)
+      writeJson(res, 200, { session })
       return
     }
     if (method === 'DELETE') {
@@ -337,54 +341,6 @@ async function dispatch(req, res, service, method, rest, url) {
 }
 
 /**
- * The agent half of a terminal session.
- *
- * `GET` long-polls for input (empty answer on timeout), `POST` reports output and
- * the exit state. Same token as the report endpoint: a session id alone is not a
- * credential.
- */
-function terminalAgentRoute(service) {
-  return {
-    kind: 'prefix',
-    path: PROBE_PATHS.terminal,
-    handler: async (req, res) => {
-      const token = String(req.headers['x-probe-token'] ?? '') || bearer(req.headers.authorization)
-      const host = service.hostByToken(token)
-      if (host === undefined) {
-        writeJson(res, 401, { error: 'invalid token' })
-        return
-      }
-      const url = new URL(req.url ?? '/', 'http://localhost')
-      const id = url.pathname.slice(PROBE_PATHS.terminal.length).replace(/^\//, '')
-      const session = terminal.get(id)
-      if (session === undefined || session.hostId !== host.id) {
-        writeJson(res, 404, { error: 'unknown session' })
-        return
-      }
-
-      if ((req.method ?? 'GET') === 'GET') {
-        await terminal.waitForInput(session)
-        const data = terminal.drainInput(session)
-        writeJson(res, 200, { input: data, closed: session.closed })
-        return
-      }
-      if (req.method === 'POST') {
-        const body = await readJsonBody(req, 64 * 1024)
-        if (body === null) {
-          writeJson(res, 400, { error: 'invalid JSON body' })
-          return
-        }
-        if (typeof body.output === 'string' && body.output !== '') terminal.appendOutput(session, body.output)
-        if (body.closed === true) terminal.close(session)
-        writeJson(res, 200, { ok: true, seq: session.seq })
-        return
-      }
-      writeJson(res, 405, { error: 'method not allowed' }, { allow: 'GET, POST' })
-    },
-  }
-}
-
-/**
  * The agent RPC endpoint: JSON-RPC 2.0 over POST, the same envelope the
  * WebSocket speaks.
  *
@@ -557,7 +513,6 @@ export function makeRoutes(options) {
     panelRoute(options.service, options.connection),
     rpcRoute(options.service, options.rpc),
     flagRoute(options.flagDir),
-    terminalAgentRoute(options.service),
     versionRoute(),
   ]
 }
