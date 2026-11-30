@@ -12,6 +12,12 @@ import { dropHost as dropEvents, enqueue as enqueueEvent, take as takeEvents } f
 import { PingStore, dispatchDue, normalizeTask } from './pingtasks.js'
 import * as terminalSessions from './terminal.js'
 import {
+  find as findFile,
+  history as fileHistory,
+  settle as settleFile,
+  submit as submitFile,
+} from './files.js'
+import {
   clear as clearCommand,
   history as commandHistory,
   settle as settleCommand,
@@ -270,6 +276,9 @@ export class ProbeService {
     // Results the agent carried back on this report, then whatever work is due.
     this.#takePingResults(host.id, body)
     // Results for commands submitted from the panel ride the same report.
+    if (Array.isArray(body?.fileResults)) {
+      for (const result of body.fileResults.slice(0, 8)) settleFile(host.id, result)
+    }
     if (Array.isArray(body?.execResults)) {
       for (const result of body.execResults.slice(0, 8)) settleCommand(host.id, result)
     }
@@ -278,6 +287,41 @@ export class ProbeService {
     // it, and the agent acks them on its next report (Komari's POST fallback).
     const events = takeEvents(host.id, Array.isArray(body?.ackEventIds) ? body.ackEventIds : [], 8)
     return { host: host.name, hostId: host.id, events }
+  }
+
+  /**
+   * Queue one file operation on a host.
+   * @param {string} id - host id.
+   * @param {string} op - list / stat / read / write / mkdir / delete.
+   * @param {object} args - `{path, content?, mode?}`.
+   */
+  submitFileOp(id, op, args) {
+    const host = this.store.find(id)
+    if (host === undefined) throw new ProbeError('host not found', 404)
+    const allowed = ['list', 'stat', 'read', 'write', 'mkdir', 'delete']
+    if (!allowed.includes(op)) throw new ProbeError(`unsupported op: ${String(op)}`, 400)
+    const path = String(args?.path ?? '')
+    if (!path.startsWith('/')) throw new ProbeError('path must be absolute', 400)
+
+    const request = submitFile(id, op, { ...args, path })
+    enqueueEvent(id, 'agent.file', { requestId: request.id, op, args: { ...args, path }, path })
+    return request
+  }
+
+  /** One file request's state and result. */
+  fileOpStatus(id, requestId) {
+    const host = this.store.find(id)
+    if (host === undefined) throw new ProbeError('host not found', 404)
+    const entry = findFile(id, requestId)
+    if (entry === undefined) throw new ProbeError('unknown request', 404)
+    return entry
+  }
+
+  /** Recent file operations for one host. */
+  fileOpHistory(id) {
+    const host = this.store.find(id)
+    if (host === undefined) throw new ProbeError('host not found', 404)
+    return fileHistory(id)
   }
 
   /**

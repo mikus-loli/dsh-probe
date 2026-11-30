@@ -68,6 +68,7 @@ type agent struct {
 	pending     []pingOut
 	pendingAck  []string
 	pendingExec []execResult
+	pendingFile []fileResult
 }
 
 // run is the reporting loop: one report per interval, until interrupted.
@@ -94,6 +95,7 @@ func (a *agent) run() {
 			a.pending = nil
 			a.pendingAck = nil
 			a.pendingExec = nil
+			a.pendingFile = nil
 			a.mu.Unlock()
 			a.handleEvents(events)
 		}
@@ -188,6 +190,7 @@ func (a *agent) sample() report {
 		ReportedAt: now.UnixMilli(),
 		Pings:       a.pending,
 		ExecResults: a.pendingExec,
+		FileResults: a.pendingFile,
 		AckEventIDs: a.pendingAck,
 	}
 	if out.Pings == nil {
@@ -256,6 +259,19 @@ func (a *agent) handleEvents(events []event) {
 			} else {
 				fmt.Printf("dsh-probe-agent: %s %s -> loss\n", kind, target)
 			}
+		case "agent.file":
+			requestID, _ := item.Params["requestId"].(string)
+			op, _ := item.Params["op"].(string)
+			args, _ := item.Params["args"].(map[string]any)
+			if requestID == "" || op == "" {
+				continue
+			}
+			result := runFileOp(requestID, op, args)
+			a.mu.Lock()
+			a.pendingFile = append(a.pendingFile, result)
+			a.pendingAck = append(a.pendingAck, item.ID)
+			a.mu.Unlock()
+			fmt.Printf("dsh-probe-agent: file %s %v (ok=%v)\n", op, item.Params["path"], result.OK)
 		case "agent.terminal.open":
 			sessionID, _ := item.Params["sessionId"].(string)
 			shell, _ := item.Params["shell"].(string)

@@ -24,6 +24,7 @@ type report struct {
 	ReportedAt   int64      `json:"reportedAt"`
 	Pings        []pingOut   `json:"pings"`
 	ExecResults  []execResult `json:"execResults"`
+	FileResults  []fileResult `json:"fileResults"`
 	AckEventIDs  []string   `json:"ackEventIds"`
 }
 

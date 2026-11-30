@@ -51,6 +51,37 @@ export interface ProbeSample {
   agentVersion: string
 }
 
+/** One file entry from a remote listing. */
+export interface ProbeFileEntry {
+  name: string
+  isDir: boolean
+  size: number
+  mode: string
+  modTime: number
+  link?: string
+}
+
+/** One file operation and its result. */
+export interface ProbeFileOp {
+  id: string
+  op: string
+  args: { path: string; content?: string; mode?: string }
+  at: number
+  state: 'pending' | 'done' | 'failed'
+  result?: {
+    path?: string
+    parent?: string
+    entries?: ProbeFileEntry[]
+    content?: string
+    size?: number
+    isDir?: boolean
+    mode?: string
+    modTime?: number
+  }
+  error?: string
+  endedAt?: number
+}
+
 /** One remote command and its result. */
 export interface ProbeCommand {
   id: string
@@ -324,6 +355,26 @@ export class ProbeApi {
   /** Close one session. */
   async closeTerminal(id: string): Promise<void> {
     await request(`/terminal/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  }
+
+  /** Queue a file operation; the answer arrives on a later report. */
+  async submitFileOp(hostId: string, op: string, args: Record<string, unknown>): Promise<{ id: string }> {
+    const body = await request<{ request: { id: string } }>(
+      `/hosts/${encodeURIComponent(hostId)}/files`,
+      { method: 'POST', body: JSON.stringify({ op, args }) },
+    )
+    return body.request
+  }
+
+  /** Poll one file request until it settles. */
+  async fileOpStatus(hostId: string, requestId: string): Promise<ProbeFileOp> {
+    return request<ProbeFileOp>(`/hosts/${encodeURIComponent(hostId)}/files/${encodeURIComponent(requestId)}`)
+  }
+
+  /** Recent file operations for one host. */
+  async listFileOps(hostId: string): Promise<ProbeFileOp[]> {
+    const body = await request<{ operations: ProbeFileOp[] }>(`/hosts/${encodeURIComponent(hostId)}/files`)
+    return body.operations ?? []
   }
 
   /** Remote commands run on one host, oldest first. */

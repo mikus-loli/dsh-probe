@@ -2176,3 +2176,48 @@
   .termPane { min-height: 240px; font-size: 0.72rem; }
   .termInput .ghostButton { display: none; }
 }
+
+/* ==========================================================================
+   File browser
+   ========================================================================== */
+
+.fileName {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0;
+  font: inherit;
+  font-size: 0.8rem;
+  color: var(--probe-text-primary);
+  background: none;
+  border: none;
+  cursor: pointer;
+  text-align: left;
+  word-break: break-all;
+}
+
+.fileName:hover { color: var(--probe-accent); }
+
+.fileEditor {
+  width: 100%;
+  min-height: 260px;
+  max-height: 52vh;
+  padding: 12px 14px;
+  font-family: var(--probe-mono);
+  font-size: 0.75rem;
+  line-height: 1.6;
+  color: #d6deeb;
+  background: #16101f;
+  border: 1px solid var(--probe-border);
+  border-radius: var(--probe-r-sm);
+  outline: none;
+  resize: vertical;
+}
+
+.fileGlyph {
+  display: inline-flex;
+  flex: none;
+  color: var(--probe-text-tertiary);
+}
+
+.fileName:hover .fileGlyph { color: var(--probe-accent); }

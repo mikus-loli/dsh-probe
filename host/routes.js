@@ -133,6 +133,28 @@ async function dispatch(req, res, service, method, rest, url) {
     throw new ProbeError('method not allowed', 405)
   }
 
+  // /hosts/<id>/files — remote file operations
+  if (segments[0] === 'hosts' && segments[2] === 'files') {
+    if (segments.length === 3) {
+      if (method === 'GET') {
+        writeJson(res, 200, { operations: service.fileOpHistory(segments[1]) })
+        return
+      }
+      if (method === 'POST') {
+        const body = await readJsonBody(req, 512 * 1024)
+        if (body === null) throw new ProbeError('invalid JSON body')
+        writeJson(res, 202, { request: service.submitFileOp(segments[1], String(body.op ?? ''), body.args ?? {}) })
+        return
+      }
+      throw new ProbeError('method not allowed', 405)
+    }
+    if (segments.length === 4 && method === 'GET') {
+      writeJson(res, 200, service.fileOpStatus(segments[1], segments[3]))
+      return
+    }
+    throw new ProbeError('not found', 404)
+  }
+
   // /hosts/<id>/commands — remote command channel
   if (segments[0] === 'hosts' && segments[2] === 'commands') {
     if (segments.length === 3) {

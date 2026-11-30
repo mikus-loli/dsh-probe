@@ -28,6 +28,7 @@ import { formatOs } from './os-icon'
 import { LatencyTab } from './LatencyTab'
 import { RemoteTab } from './RemoteTab'
 import { TerminalTab } from './TerminalTab'
+import { FilesTab } from './FilesTab'
 import { MonitorPage } from './MonitorPage'
 import { AdminPage } from './AdminPage'
 import { NodeModal } from './NodeModal'
@@ -143,7 +144,7 @@ export function ProbePanel({ api }: { api: ProbeApi }) {
   }
 
   /** Which console section is open. */
-  const [section, setSection] = useState<'hosts' | 'remote' | 'terminal' | 'latency' | 'alerts' | 'settings'>('hosts')
+  const [section, setSection] = useState<'hosts' | 'remote' | 'terminal' | 'files' | 'latency' | 'alerts' | 'settings'>('hosts')
 
   /** Live clock for the welcome band, ticked once per second. */
   const [clock, setClock] = useState(() => new Date())
@@ -278,6 +279,7 @@ export function ProbePanel({ api }: { api: ProbeApi }) {
           ),
           remote: <RemoteTab api={api} hosts={hosts} />,
           terminal: <TerminalTab api={api} hosts={hosts} />,
+          files: <FilesTab api={api} hosts={hosts} />,
           latency: <LatencyTab api={api} hosts={hosts.map(host => ({ id: host.id, name: host.name }))} />,
           alerts: (
             <AlertsTab
