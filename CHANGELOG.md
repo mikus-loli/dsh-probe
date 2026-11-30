@@ -5,6 +5,19 @@ are released together; their versions always match (`host/version.js` and
 `agent/go/version.go`). Entries that mention `agent.sh` / `agent.mjs` describe
 releases from before 0.4.0, when the agent was still a script.
 
+## 0.4.8 — 2026-11-30
+
+Install the agent over SSH instead of pasting a command.
+
+- Host records carry optional SSH coordinates (address / port / user / key path).
+- `POST /api/dsh-probe/hosts/<id>/ssh-install` connects with the operator's key,
+  detects the remote architecture, downloads that release asset once on the panel,
+  uploads it, writes the env file and unit, and starts the service. The dialog
+  shows the log of every step.
+- Only key authentication: an unattended panel cannot answer a password prompt.
+  Values are validated so a crafted address cannot become an `ssh` option.
+- The agent is untouched; only the panel version moves.
+
 ## 0.4.4 — 2026-11-29
 
 Audit pass: three stale references, a dead component, and a version policy that

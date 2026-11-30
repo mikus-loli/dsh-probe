@@ -8,8 +8,11 @@
  */
 
 import { normalizeReport } from './metrics.js'
+import { normalizeSsh } from './store.js'
 import { dropHost as dropEvents, enqueue as enqueueEvent, take as takeEvents } from './events.js'
 import { PingStore, dispatchDue, normalizeTask } from './pingtasks.js'
+import { installOverSsh } from './agentinstall.js'
+import { parseTarget } from './ssh.js'
 import {
   cachedRegion,
   clearPending,
@@ -133,6 +136,9 @@ export class ProbeService {
       // Auto-detected from the report source address (never typed by hand).
       regionCode: host.regionCode ?? '',
       regionName: host.regionName ?? '',
+      // The key's path only: the panel never reads the key out of the host it
+      // runs on, and the browser has no reason to see anything more.
+      ssh: normalizeSsh(host.ssh),
       note: host.note ?? '',
       enabled: host.enabled,
       createdAt: host.createdAt,
@@ -267,6 +273,43 @@ export class ProbeService {
     // it, and the agent acks them on its next report (Komari's POST fallback).
     const events = takeEvents(host.id, Array.isArray(body?.ackEventIds) ? body.ackEventIds : [], 8)
     return { host: host.name, hostId: host.id, events }
+  }
+
+  /**
+   * Install or upgrade this host's agent over SSH.
+   *
+   * The SSH coordinates may come from the request (a one-off install) or from the
+   * record (a saved host); whatever is used is written back so the next upgrade
+   * needs no input.
+   * @param {string} id - host id.
+   * @param {object} [override] - ssh fields supplied by the dialog.
+   * @returns {Promise<object>} `{ok, version, arch, log, error}`.
+   */
+  async installAgentOverSsh(id, override, server) {
+    const host = this.store.find(id)
+    if (host === undefined) throw new ProbeError('host not found', 404)
+
+    const origin = String(server ?? '').trim().replace(/\/+$/, '')
+    if (!/^https?:\/\/[^\s]+$/.test(origin)) throw new ProbeError('a valid panel origin is required', 400)
+
+    const ssh = normalizeSsh(override === undefined ? host.ssh : { ...host.ssh, ...override })
+    const parsed = parseTarget(ssh)
+    if ('error' in parsed) throw new ProbeError(parsed.error, 400)
+    if (ssh.address === '') throw new ProbeError('ssh address is required', 400)
+
+    // Save first: a half-configured host that then fails is still useful next time.
+    this.store.update(id, { ssh })
+    if (override !== undefined) host.ssh = ssh
+
+    return installOverSsh({
+      target: parsed.target,
+      cacheDir: this.metrics.root,
+      version: this.agentVersion,
+      token: host.token,
+      name: host.name,
+      interval: this.settings().reportIntervalSec ?? 3,
+      server: origin,
+    })
   }
 
   /**

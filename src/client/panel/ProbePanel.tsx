@@ -19,6 +19,7 @@ import type {
   ProbeSample,
   ProbeSettings,
   ProbeSnapshot,
+  ProbeSsh,
 } from '../api'
 import { ago, bytes, durationShort, load, percent, rate, uptime } from './format'
 import { copyText, errorMessage, tt } from './helpers'
@@ -1150,6 +1151,14 @@ function InstallDialog({ host, settings, api, latestAgent, onClose, onHostChange
             <span className={css.hint}>{tt('install.tokenHint')} {tt('install.rotateHint')}</span>
           </div>
 
+          {originValid && (
+            <SshInstall
+              api={api}
+              host={host}
+              origin={originValue}
+              onDone={() => { onHostChange(host) }}
+            />
+          )}
           {originValid && host.agentOutdated && (
             <CommandBlock title={tt('upgrade.title')} text={commands.upgrade} />
           )}
@@ -1170,6 +1179,103 @@ function InstallDialog({ host, settings, api, latestAgent, onClose, onHostChange
           <button type="button" className={css.ghostButton} onClick={onClose}>{tt('action.close')}</button>
         </div>
       </div>
+    </div>
+  )
+}
+
+/**
+ * Push the agent to this host over SSH.
+ *
+ * The alternative to the copy-paste command above: the panel connects with the
+ * operator's own key, uploads the release matching the host's architecture,
+ * writes the unit and starts it. Only key authentication is supported — an
+ * unattended panel cannot answer a password prompt.
+ */
+function SshInstall({ api, host, origin, onDone }: {
+  api: ProbeApi
+  host: ProbeHost
+  origin: string
+  onDone: () => void
+}) {
+  const [ssh, setSsh] = useState<ProbeSsh>(host.ssh)
+  const [busy, setBusy] = useState(false)
+  const [log, setLog] = useState<string[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const run = async (): Promise<void> => {
+    setBusy(true)
+    setError(null)
+    setLog(null)
+    try {
+      const result = await api.installAgentOverSsh(host.id, { ssh, server: origin })
+      setLog(result.log)
+      if (!result.ok) setError(result.error ?? tt('ssh.failed'))
+      else onDone()
+    } catch (cause) {
+      setError(errorMessage(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className={css.section}>
+      <div className={css.sectionHeader}>
+        <span className={css.sectionTitle}>{tt('ssh.title')}</span>
+        <span className={css.sectionHint}>{tt('ssh.desc')}</span>
+      </div>
+
+      <div className={css.fieldRow}>
+        <label className={css.field}>
+          <span className={css.fieldLabel}>{tt('ssh.address')}</span>
+          <input
+            className={css.input}
+            value={ssh.address}
+            placeholder="10.0.0.5"
+            onChange={event => { setSsh({ ...ssh, address: event.target.value }) }}
+          />
+        </label>
+        <label className={css.field}>
+          <span className={css.fieldLabel}>{tt('ssh.port')}</span>
+          <input
+            className={css.input}
+            type="number"
+            min={1}
+            max={65535}
+            value={ssh.port}
+            onChange={event => { setSsh({ ...ssh, port: Number(event.target.value) || 22 }) }}
+          />
+        </label>
+        <label className={css.field}>
+          <span className={css.fieldLabel}>{tt('ssh.user')}</span>
+          <input
+            className={css.input}
+            value={ssh.user}
+            onChange={event => { setSsh({ ...ssh, user: event.target.value }) }}
+          />
+        </label>
+        <label className={css.field}>
+          <span className={css.fieldLabel}>{tt('ssh.key')}</span>
+          <input
+            className={css.input}
+            value={ssh.keyPath}
+            placeholder="/root/.ssh/id_ed25519"
+            onChange={event => { setSsh({ ...ssh, keyPath: event.target.value }) }}
+          />
+        </label>
+      </div>
+
+      <div className={css.saveRow}>
+        <button type="button" className={css.primaryButton} disabled={busy || ssh.address === ''} onClick={() => { void run() }}>
+          {busy ? tt('ssh.running') : tt('ssh.run')}
+        </button>
+        <span className={css.hint}>{tt('ssh.hint')}</span>
+      </div>
+
+      {error !== null && <div className={css.errorBar} role="alert">{tt('error.action', { message: error })}</div>}
+      {log !== null && log.length > 0 && (
+        <pre className={css.commandText}>{log.join('\n')}</pre>
+      )}
     </div>
   )
 }
