@@ -41,6 +41,13 @@ test('the unit keeps the restart policy the crash-loop fix depends on', () => {
   assert.match(block, /^EnvironmentFile=\/etc\/dsh-probe\/agent\.env$/m)
 })
 
+test('the installer restarts an already-running agent', () => {
+  // `enable --now` leaves the old binary running on an upgrade; the service has
+  // to be restarted for the new one to take over.
+  assert.match(installer, /systemctl restart dsh-probe-agent/)
+  assert.doesNotMatch(installer, /enable --now dsh-probe-agent/)
+})
+
 test('the token file is created root-only', () => {
   assert.match(installer, /chmod 700 "\$ENV_DIR"/)
   assert.match(installer, /chmod 600 "\$ENV_DIR\/agent\.env"/)

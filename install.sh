@@ -147,5 +147,8 @@ UNIT
 
 chmod 644 /etc/systemd/system/dsh-probe-agent.service
 systemctl daemon-reload
-systemctl enable --now dsh-probe-agent
+systemctl enable dsh-probe-agent
+# restart, not `enable --now`: on an upgrade the unit is already active, and
+# `--now` would leave the previous binary running while the new one sits on disk.
+systemctl restart dsh-probe-agent
 echo "dsh-probe-agent: started; follow with: journalctl -u dsh-probe-agent -f"
