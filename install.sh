@@ -124,7 +124,11 @@ Wants=network-online.target
 # 5-per-10s start limit — so a failing agent would loop forever without ever
 # tripping it. Make the limit explicit and generous enough that a genuinely
 # transient failure still retries, while a crash loop stops where an operator
-# can see it in `systemctl status`.
+# can see it in "systemctl status".
+#
+# NOTE: this heredoc is unquoted so $TARGET expands. Backticks are therefore
+# command substitution: never put one in this block, or the shell runs it and
+# pastes its output into the unit file.
 StartLimitIntervalSec=300
 StartLimitBurst=6
 

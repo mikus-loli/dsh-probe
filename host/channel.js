@@ -188,6 +188,7 @@ export function createChannel(options) {
         refuse(socket, 400, 'bad request target')
         return
       }
+      log('info', `agent upgrade request: ${path}`)
       if (path !== options.path) {
         refuse(socket, 404, 'not found')
         return
