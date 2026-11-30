@@ -107,12 +107,22 @@ cat >/etc/systemd/system/dsh-probe-agent.service <<UNIT
 Description=DSH probe agent
 After=network-online.target
 Wants=network-online.target
+# RestartSec below is 5s, which spaces restarts wider than systemd's default
+# 5-per-10s start limit — so a failing agent would loop forever without ever
+# tripping it. Make the limit explicit and generous enough that a genuinely
+# transient failure still retries, while a crash loop stops where an operator
+# can see it in `systemctl status`.
+StartLimitIntervalSec=300
+StartLimitBurst=6
 
 [Service]
 EnvironmentFile=/etc/dsh-probe/agent.env
 ExecStart=$TARGET
 Restart=always
 RestartSec=5
+# Exit code 2 means "misconfigured" (missing server or token): retrying cannot
+# fix that, and a silent retry loop hides the problem.
+RestartPreventExitStatus=2
 
 [Install]
 WantedBy=multi-user.target
