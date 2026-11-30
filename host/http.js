@@ -30,6 +30,26 @@ export async function readJsonBody(req, maxBytes = MAX_JSON_BYTES) {
   }
 }
 
+/**
+ * Read a bounded body as text, or null when it is past the cap or the stream
+ * fails. JSON-RPC needs the raw text: a batch is an array, which the object-only
+ * reader above deliberately rejects.
+ */
+export async function readTextBody(req, maxBytes = MAX_JSON_BYTES) {
+  const chunks = []
+  let size = 0
+  try {
+    for await (const chunk of req) {
+      size += chunk.length
+      if (size > maxBytes) return null
+      chunks.push(chunk)
+    }
+  } catch {
+    return null
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
+
 /** Write one JSON response. */
 export function writeJson(res, status, body, headers = {}) {
   const payload = JSON.stringify(body)

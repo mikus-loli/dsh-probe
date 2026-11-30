@@ -31,7 +31,7 @@ test('host lifecycle, ingest, mute and notify test over HTTP', async () => {
   const { service } = makeService()
   const table = makeRouteTable(service)
   const panel = route(table, '/api/dsh-probe')
-  const ingest = route(table, '/auth/dsh-probe/ingest')
+  const rpc = route(table, '/auth/dsh-probe/rpc')
 
   let out = await call(panel.handler, { method: 'POST', url: '/api/dsh-probe/hosts', body: { name: 'web-1', tags: ['prod'] } })
   assert.equal(out.status, 201)
@@ -40,8 +40,16 @@ test('host lifecycle, ingest, mute and notify test over HTTP', async () => {
   assert.equal(host.agentOutdated, false)
 
   const report = { cpu: 22, mem: { total: 100, used: 40 }, disk: { total: 100, used: 30 }, load: [0.5, 0.4, 0.3], cores: 2, hostname: 'web-1', agentVersion: '0.1.0' }
-  out = await call(ingest.handler, { method: 'POST', url: '/auth/dsh-probe/ingest', headers: { 'x-probe-token': host.token }, body: report })
+  out = await call(rpc.handler, {
+    method: 'POST',
+    url: '/auth/dsh-probe/rpc',
+    headers: { 'x-probe-token': host.token },
+    body: { jsonrpc: '2.0', id: 'report-1', method: 'agent.report', params: { report } },
+  })
   assert.equal(out.status, 200)
+  assert.equal(out.json.jsonrpc, '2.0')
+  assert.equal(out.json.id, 'report-1')
+  assert.deepEqual(out.json.result.events, [])
 
   out = await call(panel.handler, { url: '/api/dsh-probe/snapshot' })
   assert.equal(out.json.hosts[0].status, 'online')

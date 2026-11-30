@@ -1,8 +1,8 @@
 package main
 
-// report is the document POSTed to /auth/dsh-probe/ingest. Field names match the
-// panel's normaliser exactly; anything it does not know is dropped there, so a
-// rename here silently loses data.
+// report is the document carried by an `agent.report` notification. Field names
+// match the panel's normaliser exactly; anything it does not know is dropped
+// there, so a rename here silently loses data.
 type report struct {
 	V            int        `json:"v"`
 	AgentVersion string     `json:"agentVersion"`
@@ -22,9 +22,7 @@ type report struct {
 	GPU          *gpu       `json:"gpu,omitempty"`
 	IP           string     `json:"ip,omitempty"`
 	ReportedAt   int64      `json:"reportedAt"`
-	Pings        []pingOut   `json:"pings"`
-	ExecResults  []execResult `json:"execResults"`
-	FileResults  []fileResult `json:"fileResults"`
+	Pings        []pingOut  `json:"pings"`
 	AckEventIDs  []string   `json:"ackEventIds"`
 }
 
@@ -66,18 +64,4 @@ type gpu struct {
 type pingOut struct {
 	TaskID string   `json:"taskId"`
 	MS     *float64 `json:"ms"`
-}
-
-// ingestReply is the response body, carrying whatever the panel queued for us.
-type ingestReply struct {
-	OK     bool    `json:"ok"`
-	Host   string  `json:"host"`
-	Events []event `json:"events"`
-}
-
-// event is one server-to-agent command.
-type event struct {
-	ID     string         `json:"id"`
-	Method string         `json:"method"`
-	Params map[string]any `json:"params"`
 }

@@ -14,6 +14,18 @@ import (
 	"time"
 )
 
+// Set once in main so background workers can reach the panel.
+var (
+	agentServer string
+	agentToken  string
+)
+
+// terminalPath is the agent half of a terminal session.
+const terminalPath = "/auth/dsh-probe/terminal"
+
+// terminalWait matches the panel's long-poll hold time.
+const terminalWait = 15 * time.Second
+
 // terminalSessions tracks running shells so a closed session cannot leak one.
 var (
 	terminalMu       sync.Mutex

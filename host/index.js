@@ -16,10 +16,12 @@
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AlertEngine } from './alerts.js'
+import { createChannel } from './channel.js'
 import { captureConnection } from './connection-trust.js'
 import { MetricsHub } from './metrics.js'
 import { WebhookNotifier } from './notifier.js'
 import { makeRoutes } from './routes.js'
+import { createRpc, RPC_PATH } from './rpc.js'
 import { ProbeService } from './service.js'
 import { ProbeStore } from './store.js'
 import { probeTools, PROBE_TOOL_NAMES } from './tools.js'
@@ -100,22 +102,35 @@ export function apply(ctx, config) {
   // capture it in a scope that injects both halves before routes use it.
   const connection = captureConnection(ctx, 'dsh-probe: connection trust')
 
+  // The agent plane speaks JSON-RPC 2.0: over the WebSocket when one is open,
+  // over POST when it cannot be. Both transports share one dispatcher, so the
+  // two paths cannot drift.
+  const rpc = createRpc({ service, log })
+  const channel = createChannel({ path: RPC_PATH, service, rpc, log })
+
   // The agent sources live beside the plugin package (agent/), not inside it:
   // they are the "agent end" of the project and are served unchanged.
   const here = dirname(fileURLToPath(import.meta.url))
   const routes = makeRoutes({
     service,
     connection,
+    rpc,
     flagDir: join(here, '..', 'assets', 'flags'),
   })
   const tools = probeTools(service)
 
   ctx.effect(() => {
     const disposers = routes.map(route => ctx.webServer.register(route))
+    // A socket is not a route: the same path is claimed twice, once for POST
+    // and once for the upgrade, because the web server keeps the two tables
+    // apart.
+    disposers.push(ctx.webServer.registerUpgrade({ path: RPC_PATH, handler: (req, socket, head) => channel.upgrade(req, socket, head) }))
     return () => {
       for (const dispose of disposers) dispose()
     }
   }, 'dsh-probe: routes')
+
+  ctx.effect(() => () => channel.close(), 'dsh-probe: agent channel')
 
   ctx.effect(() => {
     const disposers = tools.map(tool => ctx.tools.register(tool))

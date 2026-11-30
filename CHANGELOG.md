@@ -1,9 +1,55 @@
 # Changelog
 
 All notable changes to this project are documented here. The panel and the agent
-are released together; their versions always match (`host/version.js` and
-`agent/go/version.go`). Entries that mention `agent.sh` / `agent.mjs` describe
-releases from before 0.4.0, when the agent was still a script.
+ship in the same repository but carry independent versions (`host/version.js` and
+`agent/go/version.go`): a panel-only fix must not tell every host its agent is out
+of date. Entries that mention `agent.sh` / `agent.mjs` describe releases from
+before 0.4.0, when the agent was still a script.
+
+## 0.6.0 — 2026-12-01
+
+The agent channel becomes a real WebSocket, copied from Komari: JSON-RPC 2.0 on
+the wire, one socket per host when it can be held, and the POST endpoint as the
+fallback for machines that cannot hold one.
+
+### Agent
+
+- Holds a WebSocket to `/auth/dsh-probe/rpc` and pushes `agent.report` down it
+  every interval. The panel hands commands back as `agent.exec`, `agent.file`,
+  `agent.ping`, `agent.terminal.open`, `agent.switchVersion` notifications, so a
+  command now arrives in milliseconds instead of on the next two report cycles.
+- Command and file results are posted back on their own `POST`, exactly as
+  Komari does it: a socket that dies mid-command cannot swallow output that
+  already exists.
+- POST fallback: after `DSPROBE_MAX_RETRIES` failed handshakes the agent reports
+  over POST and holds `agent.pull` open for queued work, reconnecting to the
+  socket in the background.
+- Ids of delivered events are remembered for 10 minutes (4096 entries), so a
+  reconnect that re-delivers queued work cannot run a command twice.
+- The report no longer carries `execResults` / `fileResults`: results travel as
+  their own notifications.
+- New dependency: `github.com/gorilla/websocket` (compile-time only; the binary
+  is still one static file).
+
+### Panel
+
+- New `host/rpc.js`: the JSON-RPC 2.0 dispatcher shared by both carriers.
+- New `host/channel.js`: the socket hub — token authentication at handshake, a
+  channel per host, 30s heartbeat, 4 MB frame cap.
+- `host/events.js` now dispatches an event straight down the socket when one is
+  open and queues it only when it is not, matching upstream's
+  `DispatchV2Event`/`EnqueueV2Event` split. The old "everything waits for the
+  next report" path is now only the fallback.
+- `/auth/dsh-probe/ingest` is gone; `/auth/dsh-probe/rpc` speaks JSON-RPC for
+  both POST and the upgrade. It accepts batches and answers 204 to a
+  notification, per the specification.
+- `host/service.js`: `ingest()` splits into `ingestFor(host, ...)` so the socket
+  path does not re-resolve the token on every report.
+
+### Tests
+
+- Nine JSON-RPC tests (notification vs request, pull, results, push vs queue,
+  ack, auth, batch) and four socket tests over a real server and `ws` client.
 
 ## 0.4.4 — 2026-11-29
 

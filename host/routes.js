@@ -21,7 +21,8 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { connectionAdmits } from './connection-trust.js'
 import * as terminal from './terminal.js'
-import { readJsonBody, writeJson } from './http.js'
+import { readJsonBody, readTextBody, writeJson } from './http.js'
+import { RPC_ERROR, RPC_PATH, errorResponse, parseEnvelope } from './rpc.js'
 import { isLoopbackRequest } from './loopback.js'
 import { ProbeError } from './service.js'
 import { AGENT_VERSION, PANEL_VERSION, SCHEMA_VERSION } from './version.js'
@@ -29,7 +30,8 @@ import { AGENT_VERSION, PANEL_VERSION, SCHEMA_VERSION } from './version.js'
 /** Paths this family claims. */
 export const PROBE_PATHS = {
   panel: '/api/dsh-probe',
-  ingest: '/auth/dsh-probe/ingest',
+  /** Agent JSON-RPC: POST for one exchange, GET to upgrade to a socket. */
+  rpc: '/auth/dsh-probe/rpc',
   /** Country flags, one SVG per ISO 3166-1 alpha-2 code. */
   flags: '/auth/dsh-probe/flags',
   /** Agent-side terminal channel, one per session. */
@@ -382,42 +384,64 @@ function terminalAgentRoute(service) {
   }
 }
 
-/** The agent ingest endpoint (token-authenticated, no browser session). */
-function ingestRoute(service) {
+/**
+ * The agent RPC endpoint: JSON-RPC 2.0 over POST, the same envelope the
+ * WebSocket speaks.
+ *
+ * This is Komari's POST fallback: a report is a JSON-RPC request and the reply
+ * carries the work that could not be pushed down a socket; a `agent.pull` holds
+ * the request open until there is work; results are notifications with no reply
+ * (answered 204). A batch array is accepted as the specification requires.
+ */
+function rpcRoute(service, rpc) {
   return {
     kind: 'exact',
-    path: PROBE_PATHS.ingest,
+    path: RPC_PATH,
     handler: async (req, res) => {
       if (req.method !== 'POST') {
         writeJson(res, 405, { error: `method not allowed: ${req.method}` }, { allow: 'POST' })
         return
       }
       const token = String(req.headers['x-probe-token'] ?? '') || bearer(req.headers.authorization)
-      const body = await readJsonBody(req, 32 * 1024)
-      if (body === null) {
-        writeJson(res, 400, { error: 'invalid JSON body' })
+      const host = service.hostByToken(token)
+      if (host === undefined) {
+        writeJson(res, 401, errorResponse(null, RPC_ERROR.invalidRequest, 'invalid agent token'))
         return
       }
-      try {
-        // Prefer the address the agent reports for itself: one that reports to
-        // 127.0.0.1 (or through a LAN proxy) has a loopback source, which
-        // carries no geography. The connection address stays as the fallback for
-        // agents that do not send one.
-        const forwarded = String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim()
-        const reported = typeof body?.ip === 'string' ? body.ip : ''
-        const sourceAddress = reported !== '' ? reported : (forwarded || req.socket?.remoteAddress || '')
-        const result = service.ingest(token, body, sourceAddress)
-        // The response is the downstream channel: queued agent commands ride
-        // back on it (Komari's POST fallback), so a probe can be told to run a
-        // latency check without any inbound connection.
-        writeJson(res, 200, { ok: true, host: result.host, events: result.events ?? [] })
-      } catch (error) {
-        if (error instanceof ProbeError) {
-          writeJson(res, error.status, { error: error.message })
-          return
-        }
-        writeJson(res, 500, { error: error instanceof Error ? error.message : String(error) })
+      if (!host.enabled) {
+        writeJson(res, 403, errorResponse(null, RPC_ERROR.invalidRequest, 'host is disabled'))
+        return
       }
+      const text = await readTextBody(req, 1024 * 1024)
+      if (text === null) {
+        writeJson(res, 413, errorResponse(null, RPC_ERROR.parse, 'body too large'))
+        return
+      }
+      let envelope
+      try {
+        envelope = parseEnvelope(text)
+      } catch (error) {
+        writeJson(res, 400, errorResponse(null, RPC_ERROR.parse, error instanceof Error ? error.message : 'parse error'))
+        return
+      }
+      const messages = Array.isArray(envelope) ? envelope : [envelope]
+      // Prefer the address the agent reports for itself: one that reports to
+      // 127.0.0.1 (or through a LAN proxy) has a loopback source, which carries
+      // no geography. The connection address is the fallback.
+      const forwarded = String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim()
+      const sourceAddress = forwarded || req.socket?.remoteAddress || ''
+      const replies = []
+      for (const message of messages) {
+        const reply = await rpc.dispatch(host, message, { sourceAddress, transport: 'post' })
+        if (reply !== null && reply !== undefined) replies.push(reply)
+      }
+      if (replies.length === 0) {
+        // Every message was a notification: nothing to answer, by definition.
+        res.writeHead(204)
+        res.end()
+        return
+      }
+      writeJson(res, 200, replies.length === 1 && !Array.isArray(envelope) ? replies[0] : replies)
     },
   }
 }
@@ -525,12 +549,13 @@ function sourceRoute(path, agentPath, contentType) {
  * Build the probe's route table.
  * @param options.service - probe operations.
  * @param options.connection - reader for the deployment's connection trust.
+ * @param options.rpc - the JSON-RPC dispatcher shared with the WebSocket hub.
  * @param options.flagDir - absolute path of the packaged flag directory.
  */
 export function makeRoutes(options) {
   return [
     panelRoute(options.service, options.connection),
-    ingestRoute(options.service),
+    rpcRoute(options.service, options.rpc),
     flagRoute(options.flagDir),
     terminalAgentRoute(options.service),
     versionRoute(),

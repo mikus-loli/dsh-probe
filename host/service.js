@@ -8,7 +8,7 @@
  */
 
 import { normalizeReport } from './metrics.js'
-import { dropHost as dropEvents, enqueue as enqueueEvent, take as takeEvents } from './events.js'
+import { ack as ackEvents, dropHost as dropEvents, enqueue as enqueueEvent, take as takeEvents } from './events.js'
 import { PingStore, dispatchDue, normalizeTask } from './pingtasks.js'
 import * as terminalSessions from './terminal.js'
 import {
@@ -259,6 +259,20 @@ export class ProbeService {
   ingest(token, body, sourceAddress) {
     const host = this.store.findByToken(token)
     if (host === undefined) throw new ProbeError('unknown agent token', 401)
+    return this.ingestFor(host, body, sourceAddress)
+  }
+
+  /**
+   * Accept one report from a host the caller already authenticated (the
+   * WebSocket path resolves the token once at handshake).
+   * @param host - host record.
+   * @param body - parsed JSON report.
+   * @param sourceAddress - address the report arrived from, for geo lookup.
+   * @returns {{host: string, hostId: string, events: object[]}} the host name and
+   *   the work queued for it (used by the POST fallback reply).
+   * @throws {ProbeError} for a disabled host or an unusable payload.
+   */
+  ingestFor(host, body, sourceAddress) {
     if (!host.enabled) throw new ProbeError('host is disabled', 403)
     const now = Date.now()
     const previous = this.lastReport.get(host.id) ?? 0
@@ -283,9 +297,12 @@ export class ProbeService {
       for (const result of body.execResults.slice(0, 8)) settleCommand(host.id, result)
     }
     this.#dispatchPings(host.id)
-    // The response is the only channel back to the agent: pending events ride
-    // it, and the agent acks them on its next report (Komari's POST fallback).
-    const events = takeEvents(host.id, Array.isArray(body?.ackEventIds) ? body.ackEventIds : [], 8)
+    // Ack whatever the agent says it handled, then hand back the work that could
+    // not be pushed down a socket (Komari's POST fallback). On the socket path
+    // the same events left immediately, so this is normally empty.
+    const ackIds = Array.isArray(body?.ackEventIds) ? body.ackEventIds : []
+    ackEvents(host.id, ackIds)
+    const events = takeEvents(host.id, [], 8)
     return { host: host.name, hostId: host.id, events }
   }
 

@@ -1,17 +1,15 @@
 // dsh-probe-agent reports Linux metrics to a DSH Probe panel.
 //
 // A single static binary with no runtime dependency: it reads the counters that
-// already exist under /proc and /sys, POSTs one JSON report per interval, and
-// executes whatever the panel queues on the response (latency probes, or a
-// version switch). Installation and upgrades both come from GitHub releases, so
-// a monitored machine only needs outbound HTTPS.
+// already exist under /proc and /sys and speaks JSON-RPC 2.0 to the panel, over a
+// WebSocket when one can be held and over POST when it cannot — the same two
+// carriers Komari's agent uses. Installation and upgrades both come from GitHub
+// releases, so a monitored machine only needs outbound HTTPS.
 package main
 
 import (
-	"bytes"
-	"encoding/json"
-	"fmt"
 	"crypto/tls"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -38,26 +36,34 @@ func main() {
 	agentToken = token
 
 	agent := &agent{
-		server:   strings.TrimRight(server, "/"),
-		token:    token,
-		name:     env("DSPROBE_NAME", readHostname()),
-		interval: durationEnv("DSPROBE_INTERVAL", 3),
-		disk:     env("DSPROBE_DISK", "/"),
-		once:     env("DSPROBE_ONCE", "0") == "1",
-		client:   newHTTPClient(),
+		server:            strings.TrimRight(server, "/"),
+		token:             token,
+		name:              env("DSPROBE_NAME", readHostname()),
+		interval:          durationEnv("DSPROBE_INTERVAL", 3),
+		disk:              env("DSPROBE_DISK", "/"),
+		once:              env("DSPROBE_ONCE", "0") == "1",
+		maxRetries:        intEnv("DSPROBE_MAX_RETRIES", 5),
+		reconnectInterval: durationEnv("DSPROBE_RECONNECT", 5),
+		client:            newHTTPClient(),
 	}
 	agent.run()
 }
 
 // agent holds everything one reporting loop needs.
 type agent struct {
-	server   string
-	token    string
-	name     string
+	server string
+	token  string
+	name   string
+	// interval between reports.
 	interval time.Duration
 	disk     string
-	once     bool
-	client   *http.Client
+	// once sends a single report and exits (used by the installer's smoke test).
+	once bool
+	// maxRetries is how many failed handshakes in a row take the agent to POST.
+	maxRetries int
+	// reconnectInterval paces both socket retries and fallback reconnects.
+	reconnectInterval time.Duration
+	client            *http.Client
 
 	mu          sync.Mutex
 	prevCPU     cpuSample
@@ -67,63 +73,114 @@ type agent struct {
 	ipFetched   bool
 	pending     []pingOut
 	pendingAck  []string
-	pendingExec []execResult
-	pendingFile []fileResult
+	failures    int
 }
 
-// run is the reporting loop: one report per interval, until interrupted.
+// run holds the socket and reports on it, falling back to POST when no socket can
+// be held. The shape is Komari's: a one-second ticker decides when to report, so
+// a reconnect never waits for the (possibly long) reporting interval.
 func (a *agent) run() {
-	fmt.Printf("dsh-probe-agent %s reporting %s -> %s every %s\n", version, a.name, a.server+ingestPath, a.interval)
+	fmt.Printf("dsh-probe-agent %s reporting %s -> %s every %s\n", version, a.name, a.server+rpcPath, a.interval)
 
-	failures := 0
+	if a.once {
+		a.postReport(a.client)
+		if a.failures > 0 {
+			os.Exit(1)
+		}
+		return
+	}
+
+	var conn *safeConn
+	var readDone chan struct{}
+	nextReport := time.Now()
+
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	heartbeat := time.NewTicker(heartbeatInterval)
+	defer heartbeat.Stop()
+
 	for {
-		payload := a.sample()
-		events, err := a.post(payload)
-		if err != nil {
-			failures++
-			if failures == 1 || failures%20 == 0 {
-				fmt.Fprintf(os.Stderr, "dsh-probe-agent: report failed (%dx): %v\n", failures, err)
+		select {
+		case <-tick.C:
+			if conn == nil {
+				conn, readDone = a.connect()
+				if conn == nil {
+					fmt.Printf("dsh-probe-agent: falling back to POST\n")
+					conn, readDone = a.runPostFallback()
+					if conn != nil {
+						fmt.Printf("dsh-probe-agent: websocket recovered\n")
+					}
+				}
 			}
-		} else {
-			if failures > 0 {
-				fmt.Printf("dsh-probe-agent: reporting recovered after %d failure(s)\n", failures)
+			if conn == nil || time.Now().Before(nextReport) {
+				continue
 			}
-			failures = 0
-			// The report was accepted, so what it carried is now the panel's;
-			// whatever it queued becomes this cycle's work.
-			a.mu.Lock()
-			a.pending = nil
-			a.pendingAck = nil
-			a.pendingExec = nil
-			a.pendingFile = nil
-			a.mu.Unlock()
-			a.handleEvents(events)
+			nextReport = time.Now().Add(a.interval)
+			if err := a.sendReport(conn); err != nil {
+				fmt.Fprintf(os.Stderr, "dsh-probe-agent: report failed: %v\n", err)
+				conn.close()
+				conn = nil
+				readDone = nil
+				continue
+			}
+			a.noteSuccess()
+			a.clearDelivered()
+		case <-heartbeat.C:
+			if conn == nil {
+				continue
+			}
+			if err := conn.writePing(); err != nil {
+				fmt.Fprintf(os.Stderr, "dsh-probe-agent: heartbeat failed: %v\n", err)
+				conn.close()
+				conn = nil
+				readDone = nil
+			}
+		case <-readDone:
+			fmt.Printf("dsh-probe-agent: websocket disconnected\n")
+			if conn != nil {
+				conn.close()
+			}
+			conn = nil
+			readDone = nil
 		}
-
-		if a.once {
-			if failures > 0 {
-				os.Exit(1)
-			}
-			return
-		}
-		time.Sleep(a.interval)
 	}
 }
 
-// ingestPath is the panel's agent endpoint.
-const ingestPath = "/auth/dsh-probe/ingest"
+// runPostFallback reports over POST until a socket can be re-established.
+//
+// The pull loop is what makes POST usable for commands: without it a queued
+// command would wait for the next report instead of arriving at once.
+func (a *agent) runPostFallback() (*safeConn, chan struct{}) {
+	stop := make(chan struct{})
+	defer close(stop)
+	go a.pullLoop(stop, a.longClient())
 
-// terminalPath is the agent half of a terminal session.
-const terminalPath = "/auth/dsh-probe/terminal"
+	report := time.NewTicker(a.interval)
+	defer report.Stop()
+	reconnect := time.NewTicker(a.reconnectInterval)
+	defer reconnect.Stop()
 
-// terminalWait matches the panel's long-poll hold time.
-const terminalWait = 15 * time.Second
+	// Report once immediately: the panel should not have to wait an interval.
+	a.postReport(a.client)
+	a.clearDelivered()
 
-// Set once in main so the background session goroutines can reach the panel.
-var (
-	agentServer string
-	agentToken  string
-)
+	for {
+		select {
+		case <-report.C:
+			a.postReport(a.client)
+			a.clearDelivered()
+		case <-reconnect.C:
+			conn, err := a.dial()
+			if err != nil {
+				continue
+			}
+			fmt.Printf("dsh-probe-agent: websocket reconnected\n")
+			done := make(chan struct{})
+			go a.readLoop(conn, done)
+			return conn, done
+		}
+	}
+}
 
 // sample builds one report from the current counters.
 func (a *agent) sample() report {
@@ -184,13 +241,11 @@ func (a *agent) sample() report {
 			TotalRx: netNow.TotalRx,
 			TotalTx: netNow.TotalTx,
 		},
-		Conn:       readConns(),
-		GPU:        readGPU(),
-		IP:         a.publicIP,
-		ReportedAt: now.UnixMilli(),
+		Conn:        readConns(),
+		GPU:         readGPU(),
+		IP:          a.publicIP,
+		ReportedAt:  now.UnixMilli(),
 		Pings:       a.pending,
-		ExecResults: a.pendingExec,
-		FileResults: a.pendingFile,
 		AckEventIDs: a.pendingAck,
 	}
 	if out.Pings == nil {
@@ -202,112 +257,131 @@ func (a *agent) sample() report {
 	return out
 }
 
-// post sends one report and returns the events the panel queued.
-func (a *agent) post(payload report) ([]event, error) {
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return nil, err
-	}
-	request, err := http.NewRequest(http.MethodPost, a.server+ingestPath, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	request.Header.Set("content-type", "application/json")
-	request.Header.Set("x-probe-token", a.token)
-	request.Header.Set("x-probe-name", a.name)
-
-	response, err := a.client.Do(request)
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(response.Body, 64*1024))
-	if err != nil {
-		return nil, err
-	}
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d %s", response.StatusCode, strings.TrimSpace(string(raw)))
-	}
-
-	var reply ingestReply
-	if err := json.Unmarshal(raw, &reply); err != nil {
-		// A panel that answered 200 with something unexpected is not fatal: the
-		// metrics landed, only the command channel is unclear.
-		return nil, nil
-	}
-	return reply.Events, nil
+// clearDelivered drops what a successful report carried: the ping samples it
+// included, and the event ids the panel has now seen.
+func (a *agent) clearDelivered() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.pending = nil
+	a.pendingAck = nil
 }
 
-// handleEvents runs whatever the panel queued.
-func (a *agent) handleEvents(events []event) {
-	for _, item := range events {
-		switch item.Method {
-		case "agent.ping":
-			taskID, _ := item.Params["taskId"].(string)
-			kind, _ := item.Params["type"].(string)
-			target, _ := item.Params["target"].(string)
-			if taskID == "" || target == "" {
-				continue
-			}
+// takeAck harvests the pending acknowledgements for a pull request.
+func (a *agent) takeAck() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := a.pendingAck
+	a.pendingAck = nil
+	if out == nil {
+		return []string{}
+	}
+	return out
+}
+
+// noteFailure counts a failed report so `--once` can exit non-zero.
+func (a *agent) noteFailure(err error) {
+	a.mu.Lock()
+	a.failures++
+	failures := a.failures
+	a.mu.Unlock()
+	if failures == 1 || failures%20 == 0 {
+		fmt.Fprintf(os.Stderr, "dsh-probe-agent: report failed (%dx): %v\n", failures, err)
+	}
+}
+
+// noteSuccess resets the failure counter after a delivered report.
+func (a *agent) noteSuccess() {
+	a.mu.Lock()
+	recovered := a.failures
+	a.failures = 0
+	a.mu.Unlock()
+	if recovered > 0 {
+		fmt.Printf("dsh-probe-agent: reporting recovered after %d failure(s)\n", recovered)
+	}
+}
+
+// handleEvents runs whatever the panel sent, in arrival order.
+func (a *agent) handleEvents(list []event) {
+	for _, item := range list {
+		a.handleEvent(item)
+	}
+}
+
+// handleEvent runs one server-to-agent command.
+//
+// Work that can take time runs on its own goroutine: a shell command or a file
+// read must never stall the report loop.
+func (a *agent) handleEvent(item event) {
+	if !firstSeen(item.ID) {
+		return
+	}
+	switch item.Method {
+	case methodPing:
+		taskID, _ := item.Params["taskId"].(string)
+		kind, _ := item.Params["type"].(string)
+		target, _ := item.Params["target"].(string)
+		if taskID == "" || target == "" {
+			return
+		}
+		go func() {
 			ms := runProbe(kind, target)
 			a.mu.Lock()
 			a.pending = append(a.pending, pingOut{TaskID: taskID, MS: ms})
-			a.pendingAck = append(a.pendingAck, item.ID)
 			a.mu.Unlock()
 			if ms != nil {
 				fmt.Printf("dsh-probe-agent: %s %s -> %.2fms\n", kind, target, *ms)
 			} else {
 				fmt.Printf("dsh-probe-agent: %s %s -> loss\n", kind, target)
 			}
-		case "agent.file":
-			requestID, _ := item.Params["requestId"].(string)
-			op, _ := item.Params["op"].(string)
-			args, _ := item.Params["args"].(map[string]any)
-			if requestID == "" || op == "" {
-				continue
-			}
+		}()
+	case methodFile:
+		requestID, _ := item.Params["requestId"].(string)
+		op, _ := item.Params["op"].(string)
+		args, _ := item.Params["args"].(map[string]any)
+		if requestID == "" || op == "" {
+			return
+		}
+		go func() {
 			result := runFileOp(requestID, op, args)
-			a.mu.Lock()
-			a.pendingFile = append(a.pendingFile, result)
-			a.pendingAck = append(a.pendingAck, item.ID)
-			a.mu.Unlock()
+			a.postResult(methodFileResult, result)
 			fmt.Printf("dsh-probe-agent: file %s %v (ok=%v)\n", op, item.Params["path"], result.OK)
-		case "agent.terminal.open":
-			sessionID, _ := item.Params["sessionId"].(string)
-			shell, _ := item.Params["shell"].(string)
+		}()
+	case methodTerminalOpen:
+		sessionID, _ := item.Params["sessionId"].(string)
+		shell, _ := item.Params["shell"].(string)
+		if sessionID == "" {
+			return
+		}
+		go func() {
 			startTerminal(sessionID, shell)
 			fmt.Printf("dsh-probe-agent: terminal session %s opened\n", sessionID[:8])
-			a.mu.Lock()
-			a.pendingAck = append(a.pendingAck, item.ID)
-			a.mu.Unlock()
-		case "agent.exec":
-			eventID, _ := item.Params["eventId"].(string)
-			command, _ := item.Params["command"].(string)
-			if eventID == "" || command == "" {
-				continue
-			}
+		}()
+	case methodExec:
+		eventID, _ := item.Params["eventId"].(string)
+		command, _ := item.Params["command"].(string)
+		if eventID == "" || command == "" {
+			return
+		}
+		go func() {
 			result := runCommand(eventID, command)
-			a.mu.Lock()
-			a.pendingExec = append(a.pendingExec, result)
-			// Acknowledge in the same breath: the output is the response, and
-			// re-delivering the command would run it twice.
-			a.pendingAck = append(a.pendingAck, item.ID)
-			a.mu.Unlock()
+			a.postResult(methodTaskResult, result)
 			state := "ok"
 			if !result.OK {
 				state = "failed"
 			}
 			fmt.Printf("dsh-probe-agent: exec %s: %s\n", state, command)
-		case "agent.switchVersion":
-			target, _ := item.Params["version"].(string)
-			if target == "" || target == version {
-				continue
-			}
+		}()
+	case methodSwitchVersion:
+		target, _ := item.Params["version"].(string)
+		if target == "" || target == version {
+			return
+		}
+		go func() {
 			fmt.Printf("dsh-probe-agent: upgrading %s -> %s\n", version, target)
 			if err := upgradeSelf(target); err != nil {
 				fmt.Fprintf(os.Stderr, "dsh-probe-agent: upgrade failed: %v\n", err)
 			}
-		}
+		}()
 	}
 }
 
@@ -323,6 +397,15 @@ func newHTTPClient() *http.Client {
 		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 	}
 	return &http.Client{Timeout: 15 * time.Second, Transport: transport}
+}
+
+// longClient is the client for `agent.pull`, which the panel holds open.
+func (a *agent) longClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if env("DSPROBE_INSECURE", "") == "1" {
+		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
+	return &http.Client{Timeout: 40 * time.Second, Transport: transport}
 }
 
 // env reads an environment variable with a fallback.
@@ -344,6 +427,19 @@ func durationEnv(key string, fallback int) time.Duration {
 		return time.Duration(fallback) * time.Second
 	}
 	return time.Duration(value) * time.Second
+}
+
+// intEnv reads an integer with a fallback.
+func intEnv(key string, fallback int) int {
+	raw := env(key, "")
+	if raw == "" {
+		return fallback
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value < 0 {
+		return fallback
+	}
+	return value
 }
 
 // readLimited reads a small response body and trims it.

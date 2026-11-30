@@ -2,15 +2,14 @@
  * Server-to-agent event queue, ported from Komari's `web/agent/v2_events.go`.
  *
  * The agent dials out and never listens, so a command reaches it one of two
- * ways upstream: pushed over the WebSocket when one is open, or left in this
- * queue and handed back in the response to the agent's next report. The probe
- * has no WebSocket, so every command takes the second path — the report
- * response carries pending events, and the agent acknowledges them on its next
- * report by id.
+ * ways, exactly as upstream does it: pushed over the open WebSocket the moment
+ * it is queued, or left in this queue and handed back in the reply to the
+ * agent's next report / pull when no socket is up. The push never removes the
+ * event — it leaves the queue only when the agent acknowledges its id — so a
+ * socket that dies mid-flight cannot lose work. The agent deduplicates by id,
+ * which is what makes the at-least-once delivery safe to repeat.
  *
- * Delivery is at-least-once: an event leaves the queue only when the agent acks
- * its id, and it expires on its own TTL so a dead agent cannot accumulate work
- * forever.
+ * Expiry keeps a dead agent from accumulating work forever.
  */
 
 import { randomUUID } from 'node:crypto'
@@ -30,6 +29,12 @@ const PING_TTL_MS = 3 * 1000
 /** Per-host queues, keyed by host id. */
 const queues = new Map()
 
+/** Pushers, one per host, installed by the WebSocket hub. */
+const sinks = new Map()
+
+/** Resolvers of `agent.pull`, per host. */
+const waiters = new Map()
+
 /** Queue for one host, created on demand. */
 function queueFor(hostId) {
   let queue = queues.get(hostId)
@@ -47,18 +52,37 @@ function prune(queue, now) {
   }
 }
 
+/** Wake a `agent.pull` waiting on this host. */
+function wake(hostId) {
+  const pending = waiters.get(hostId)
+  if (pending === undefined) return
+  waiters.delete(hostId)
+  pending()
+}
+
 /**
- * Queue one event for a host.
+ * Install (or clear) the push function for one host.
+ * @param {string} hostId
+ * @param {((message: object) => boolean)|undefined} sink - sends one JSON-RPC
+ *   notification, returning false when the socket refused it.
+ */
+export function setSink(hostId, sink) {
+  if (sink === undefined) sinks.delete(hostId)
+  else sinks.set(hostId, sink)
+}
+
+/**
+ * Deliver one event: straight over the socket when the host is connected, and
+ * through the queue otherwise — the same choice Komari makes, which keeps a live
+ * command out of the fallback queue and off the agent's dedup path.
  * @param {string} hostId - target host.
  * @param {string} method - agent-side method name, e.g. `agent.ping`.
  * @param {object} params - method payload.
  * @param {number} [ttlMs] - override the default lifetime.
- * @returns {object} the queued event.
+ * @returns {object} the event.
  */
 export function enqueue(hostId, method, params, ttlMs) {
   const now = Date.now()
-  const queue = queueFor(hostId)
-  prune(queue, now)
   const event = {
     id: randomUUID(),
     method,
@@ -66,9 +90,22 @@ export function enqueue(hostId, method, params, ttlMs) {
     createdAt: now,
     expiresAt: now + (ttlMs ?? (method === 'agent.ping' ? PING_TTL_MS : EVENT_TTL_MS)),
   }
+  const sink = sinks.get(hostId)
+  if (sink !== undefined) {
+    let sent = false
+    try {
+      sent = sink(event)
+    } catch {
+      sent = false
+    }
+    if (sent) return event
+  }
+  const queue = queueFor(hostId)
+  prune(queue, now)
   queue.push(event)
   // Keep the newest work: a flood must not starve the latest command.
   while (queue.length > QUEUE_LIMIT) queue.shift()
+  wake(hostId)
   return event
 }
 
@@ -92,9 +129,45 @@ export function take(hostId, ackIds, limit = 8) {
   return queue.slice(0, Math.max(0, limit))
 }
 
+/** Drop events the agent says it handled (the socket path acks here). */
+export function ack(hostId, ackIds) {
+  if (!Array.isArray(ackIds) || ackIds.length === 0) return
+  const queue = queueFor(hostId)
+  const acked = new Set(ackIds.map(String))
+  for (let index = queue.length - 1; index >= 0; index -= 1) {
+    if (acked.has(String(queue[index]?.id))) queue.splice(index, 1)
+  }
+}
+
+/**
+ * Wait until this host has work (or the wait expires), then take it.
+ * @param {string} hostId
+ * @param {number} timeoutMs
+ * @returns {Promise<object[]>} events to deliver now.
+ */
+export function wait(hostId, timeoutMs) {
+  const queue = queueFor(hostId)
+  prune(queue, Date.now())
+  if (queue.length > 0) return Promise.resolve(take(hostId, [], 8))
+  return new Promise(resolve => {
+    const timer = setTimeout(() => {
+      if (waiters.get(hostId) === wakeOnce) waiters.delete(hostId)
+      resolve(take(hostId, [], 8))
+    }, Math.max(0, timeoutMs))
+    if (timer.unref !== undefined) timer.unref()
+    function wakeOnce() {
+      clearTimeout(timer)
+      resolve(take(hostId, [], 8))
+    }
+    waiters.set(hostId, wakeOnce)
+  })
+}
+
 /** Forget a host's queue (used when the host is removed). */
 export function dropHost(hostId) {
   queues.delete(hostId)
+  sinks.delete(hostId)
+  wake(hostId)
 }
 
 /** Queue depth for one host, for the panel. */

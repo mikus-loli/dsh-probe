@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url'
 import { AlertEngine } from '../host/alerts.js'
 import { MetricsHub } from '../host/metrics.js'
 import { WebhookNotifier } from '../host/notifier.js'
+import { createRpc } from '../host/rpc.js'
 import { makeRoutes } from '../host/routes.js'
 import { ProbeService } from '../host/service.js'
 import { ProbeStore } from '../host/store.js'
@@ -61,11 +62,17 @@ export function makeService() {
   return { store, metrics, alerts, notifier, service }
 }
 
+/** Build the JSON-RPC dispatcher the agent plane answers with. */
+export function makeRpc(service) {
+  return createRpc({ service })
+}
+
 /** Build the route table for a service. */
 export function makeRouteTable(service) {
   return makeRoutes({
     service,
     connection: () => undefined,
+    rpc: makeRpc(service),
   })
 }
 

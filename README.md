@@ -9,7 +9,7 @@
 仓库同时包含**面板端**（`host/` + `src/client/`）与 **agent 端**（`agent/`）：
 
 ```
-panel:  host/              DSH 插件宿主侧：存储、指标、告警、路由、工具
+panel:  host/              DSH 插件宿主侧：存储、指标、告警、路由、JSON-RPC、工具
         src/client/         Web 面板（React）
         src/client/theme/   上游 Komari Mikus 主题的 CSS/图片原文件
         lib/client.js       构建产物（已提交，克隆即可用）
@@ -53,7 +53,7 @@ dsh plugin --profile web add github:mikus-loli/dsh-probe
 
 ## 它做什么
 
-- **轻量 agent 主动上报**：每台被监控服务器跑一个编译好的单个静态二进制（约 5.8 MB，无任何运行时依赖），读取本机 `/proc`、`/sys/class/net` 后 POST 给 DSH。目标机不需要开 SSH 端口，也不需要装任何东西。
+- **轻量 agent 主动上报**：每台被监控服务器跑一个编译好的单个静态二进制（约 9 MB，无任何运行时依赖），读取本机 `/proc`、`/sys/class/net` 后经 **JSON-RPC 2.0 over WebSocket** 推给 DSH；连不上 socket 时自动退化为同一协议的 POST 轮询（和 Komari 一样的两条通道）。目标机不需要开 SSH 端口，也不需要装任何东西。
 - **实时卡片与表格**：卡片显示 CPU / RAM / 磁盘 / Swap（无 Swap 时显示负载）四项指标条、累计上下行流量、实时速率与运行时长；也可以切到紧凑卡片列表视图。顶部汇总在线与离线主机数、总吞吐，支持搜索和按标签分组筛选。
 - **趋势**：最近 1 小时的原始采样（内存环形缓冲）+ 每分钟一档、保留 7 天的磁盘历史（可调 1–30 天）。
 - **告警**：CPU / 内存 / 磁盘 / 每核负载持续超过阈值、或主机停止上报时触发；恢复后自动解除。规则、阈值、持续时长在「设置」里改；支持按主机「静默 1 小时」（维护窗口，期间照常收集指标但不告警）。
@@ -93,7 +93,7 @@ dsh plugin --profile web add github:mikus-loli/dsh-probe
 - 数据在 `$DSH_HOME/dsh-probe/`（默认 `~/.dsh`）：`hosts.json`（含 agent 令牌）、`settings.json`、`alerts.json`、`history/<id>.jsonl`。目录 0700，文件 0600；数据 schema 版本化，升级时自动备份为 `*.bak-<时间戳>`。
 - 公开版本清单：`GET /auth/dsh-probe/version.json`（只有版本号，无密钥）。
 - 面板 API `/api/dsh-probe/*` 只接受本机回环或宿主连接信任的请求；反向代理部署需要像其他 UI 插件一样把该路径的 `Host`/`Origin` 改写成回环并去掉转发头。
-- 上报入口 `/auth/dsh-probe/*` 不需要浏览器会话（服务器上的 agent 没有会话），由每台主机的令牌鉴权；它不提供任何查询能力。
+- 上报入口 `/auth/dsh-probe/rpc` 不需要浏览器会话（服务器上的 agent 没有会话），由每台主机的令牌鉴权：`POST` 是一次完整的 JSON-RPC 交换，`GET` 带 `Upgrade: websocket` 则升级为长连接。它不提供任何查询能力，令牌只对该主机有效，禁用主机后连 socket 也会被拒。
 
 ## 开发
 
