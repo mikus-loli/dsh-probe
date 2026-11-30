@@ -33,3 +33,14 @@ test('the release workflow builds the agent', () => {
   assert.match(workflow, /action-gh-release/)
 })
 
+
+test('the installer resolves the agent version, not the release tag', () => {
+  // Assets are named after AGENT_VERSION, which is independent of the tag: a
+  // panel-only release publishes binaries named for the agent version. Deriving
+  // the asset name from the tag therefore asks for a file that was never
+  // uploaded — that is exactly how installing 0.4.5 failed with a 404.
+  const installer = readFileSync(join(ROOT, 'install.sh'), 'utf8')
+  assert.match(installer, /agent\/go\/version\.go/, 'installer must read the agent version from the source')
+  assert.match(installer, /releases\/latest\/download/, 'unpinned install must use the latest release assets')
+  assert.doesNotMatch(installer, /tag_name/, 'the release tag must not drive the asset name')
+})

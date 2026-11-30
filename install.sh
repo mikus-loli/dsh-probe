@@ -47,20 +47,28 @@ if [ "$(uname -s)" != "Linux" ]; then
   exit 1
 fi
 
-# Resolve the version to install: an explicit pin, else the latest release tag.
-version=${DSPROBE_AGENT_VERSION:-}
-if [ -z "$version" ]; then
-  latest=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
-    | sed -n 's/.*"tag_name": *"v\{0,1\}\([^"]*\)".*/\1/p' | head -n 1)
-  if [ -z "$latest" ]; then
-    echo "dsh-probe-agent: could not resolve the latest release; set DSPROBE_AGENT_VERSION" >&2
+# Resolve which agent build to install.
+#
+# The asset name carries the AGENT version, which is independent of the release
+# tag (a panel-only release does not rebuild the agent). So read the agent
+# version from the repository and fetch that asset from the latest release —
+# deriving it from the tag would ask for a name that was never uploaded.
+asset_version=${DSPROBE_AGENT_VERSION:-}
+if [ -z "$asset_version" ]; then
+  asset_version=$(curl -fsSL "https://raw.githubusercontent.com/$REPO/main/agent/go/version.go" 2>/dev/null \
+    | sed -n 's/^const version = "\([^"]*\)".*/\1/p' | head -n 1)
+  if [ -z "$asset_version" ]; then
+    echo "dsh-probe-agent: could not read the agent version from $REPO; set DSPROBE_AGENT_VERSION" >&2
     exit 1
   fi
-  version=$latest
+  base="https://github.com/$REPO/releases/latest/download"
+else
+  # A pin names an agent release, which always exists as tag v<version>.
+  base="https://github.com/$REPO/releases/download/v${asset_version}"
 fi
 
-asset="dsh-probe-agent_${version}_linux_${arch}"
-base="https://github.com/$REPO/releases/download/v${version}"
+version=$asset_version
+asset="dsh-probe-agent_${asset_version}_linux_${arch}"
 
 echo "dsh-probe-agent: installing ${version} (${arch}) -> ${TARGET}"
 tmp="${TARGET}.download"
