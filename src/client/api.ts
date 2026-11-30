@@ -51,14 +51,6 @@ export interface ProbeSample {
   agentVersion: string
 }
 
-/** SSH coordinates for one host (key path only, never its contents). */
-export interface ProbeSsh {
-  address: string
-  port: number
-  user: string
-  keyPath: string
-}
-
 /** One host's standing on one latency task. */
 export interface ProbePingResult {
   hostId: string
@@ -130,8 +122,6 @@ export interface ProbeHost {
   regionCode: string
   /** Display label for the region, e.g. `Hong Kong`. */
   regionName: string
-  /** SSH coordinates used by the panel to push the agent; never the key itself. */
-  ssh: ProbeSsh
   note: string
   enabled: boolean
   createdAt: number
@@ -294,22 +284,6 @@ export class ProbeApi {
   /** Download the offline GeoIP database and switch to it. */
   async downloadGeoDatabase(): Promise<{ ok: boolean; error?: string }> {
     return request<{ ok: boolean; error?: string }>('/geo/download', { method: 'POST' })
-  }
-
-  /**
-   * Install or upgrade this host's agent over SSH.
-   *
-   * The panel downloads the release asset once, uploads it, writes the unit and
-   * starts the service; the returned log is what the dialog shows.
-   */
-  async installAgentOverSsh(
-    id: string,
-    payload: { ssh: ProbeSsh; server: string },
-  ): Promise<{ ok: boolean; version?: string; arch?: string; log: string[]; error?: string }> {
-    return request<{ ok: boolean; version?: string; arch?: string; log: string[]; error?: string }>(
-      `/hosts/${encodeURIComponent(id)}/ssh-install`,
-      { method: 'POST', body: JSON.stringify(payload) },
-    )
   }
 
   /** Every latency task with its per-host summary. */

@@ -104,20 +104,6 @@ async function dispatch(req, res, service, method, rest, url) {
     return
   }
 
-  // /hosts/<id>/ssh-install — push the agent over SSH
-  if (segments[0] === 'hosts' && segments[2] === 'ssh-install' && segments.length === 3) {
-    if (method !== 'POST') throw new ProbeError('method not allowed', 405)
-    const body = await readJsonBody(req, 8 * 1024)
-    if (body === null) throw new ProbeError('invalid JSON body')
-    const result = await service.installAgentOverSsh(
-      segments[1],
-      body.ssh === undefined ? undefined : body.ssh,
-      body.server,
-    )
-    writeJson(res, result.ok ? 200 : 502, result)
-    return
-  }
-
   // /pings — latency tasks and their samples
   if (segments[0] === 'pings') {
     if (segments.length === 1) {

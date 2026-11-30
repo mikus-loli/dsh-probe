@@ -118,24 +118,6 @@ export function sameSecret(a, b) {
 }
 
 /**
- * Normalise one host's SSH coordinates.
- *
- * Only the panel uses these (to push the agent); they are never sent to the
- * browser beyond the fact that they exist, and the key stays on disk — the record
- * stores its path, not its contents.
- * @param {object|undefined} raw
- * @returns {{address: string, port: number, user: string, keyPath: string}}
- */
-export function normalizeSsh(raw) {
-  return {
-    address: typeof raw?.address === 'string' ? raw.address.trim().slice(0, 255) : '',
-    port: Number.isInteger(raw?.port) && raw.port > 0 && raw.port < 65536 ? raw.port : 22,
-    user: typeof raw?.user === 'string' && raw.user.trim() !== '' ? raw.user.trim().slice(0, 32) : 'root',
-    keyPath: typeof raw?.keyPath === 'string' ? raw.keyPath.trim().slice(0, 255) : '',
-  }
-}
-
-/**
  * The probe's persisted state.
  */
 export class ProbeStore {
@@ -166,7 +148,6 @@ export class ProbeStore {
       host.enabled = host.enabled !== false
       if (!Number.isFinite(host.mutedUntil)) host.mutedUntil = 0
       if (typeof host.regionCode !== 'string') host.regionCode = ''
-      host.ssh = normalizeSsh(host.ssh)
       if (typeof host.regionName !== 'string') host.regionName = ''
     }
     if (!this.foreignSchema && existsSync(this.hostsFile) && hostsVersion < SCHEMA_VERSION) {
@@ -285,7 +266,6 @@ export class ProbeStore {
       token: newToken(),
       tags: Array.isArray(input.tags) ? input.tags.map(tag => text(tag, 24)).filter(tag => tag !== '').slice(0, 8) : [],
       location: text(input.location, 60),
-      ssh: normalizeSsh(input.ssh),
       note: text(input.note, 200),
       enabled: input.enabled !== false,
       mutedUntil: 0,
@@ -356,7 +336,6 @@ export class ProbeStore {
     if (patch.location !== undefined) host.location = text(patch.location, 60)
     if (patch.note !== undefined) host.note = text(patch.note, 200)
     if (patch.enabled !== undefined) host.enabled = patch.enabled !== false
-    if (patch.ssh !== undefined) host.ssh = normalizeSsh(patch.ssh)
     host.updatedAt = Date.now()
     this.#saveHosts()
     return { ...host, tags: [...host.tags] }
