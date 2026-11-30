@@ -20,6 +20,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { connectionAdmits } from './connection-trust.js'
+import * as terminal from './terminal.js'
 import { readJsonBody, writeJson } from './http.js'
 import { isLoopbackRequest } from './loopback.js'
 import { ProbeError } from './service.js'
@@ -31,6 +32,8 @@ export const PROBE_PATHS = {
   ingest: '/auth/dsh-probe/ingest',
   /** Country flags, one SVG per ISO 3166-1 alpha-2 code. */
   flags: '/auth/dsh-probe/flags',
+  /** Agent-side terminal channel, one per session. */
+  terminal: '/auth/dsh-probe/terminal',
   version: '/auth/dsh-probe/version.json',
 }
 
@@ -102,6 +105,32 @@ async function dispatch(req, res, service, method, rest, url) {
     if (method !== 'POST') throw new ProbeError('method not allowed', 405)
     writeJson(res, 202, service.upgradeAgent(segments[1]))
     return
+  }
+
+  // /hosts/<id>/terminal — open a session; /terminal/<sid> — read/write/close
+  if (segments[0] === 'hosts' && segments[2] === 'terminal' && segments.length === 3) {
+    if (method !== 'POST') throw new ProbeError('method not allowed', 405)
+    writeJson(res, 201, service.openTerminal(segments[1]))
+    return
+  }
+  if (segments[0] === 'terminal' && segments.length === 2) {
+    const id = segments[1]
+    if (method === 'GET') {
+      const since = Number(url.searchParams.get('since') ?? 0)
+      writeJson(res, 200, service.readTerminal(id, Number.isFinite(since) ? since : 0))
+      return
+    }
+    if (method === 'POST') {
+      const body = await readJsonBody(req, 16 * 1024)
+      if (body === null) throw new ProbeError('invalid JSON body')
+      writeJson(res, 200, service.writeTerminal(id, String(body.input ?? '')))
+      return
+    }
+    if (method === 'DELETE') {
+      writeJson(res, 200, service.closeTerminal(id))
+      return
+    }
+    throw new ProbeError('method not allowed', 405)
   }
 
   // /hosts/<id>/commands — remote command channel
@@ -283,6 +312,54 @@ async function dispatch(req, res, service, method, rest, url) {
   throw new ProbeError(`unknown probe endpoint: ${rest}`, 404)
 }
 
+/**
+ * The agent half of a terminal session.
+ *
+ * `GET` long-polls for input (empty answer on timeout), `POST` reports output and
+ * the exit state. Same token as the report endpoint: a session id alone is not a
+ * credential.
+ */
+function terminalAgentRoute(service) {
+  return {
+    kind: 'prefix',
+    path: PROBE_PATHS.terminal,
+    handler: async (req, res) => {
+      const token = String(req.headers['x-probe-token'] ?? '') || bearer(req.headers.authorization)
+      const host = service.hostByToken(token)
+      if (host === undefined) {
+        writeJson(res, 401, { error: 'invalid token' })
+        return
+      }
+      const url = new URL(req.url ?? '/', 'http://localhost')
+      const id = url.pathname.slice(PROBE_PATHS.terminal.length).replace(/^\//, '')
+      const session = terminal.get(id)
+      if (session === undefined || session.hostId !== host.id) {
+        writeJson(res, 404, { error: 'unknown session' })
+        return
+      }
+
+      if ((req.method ?? 'GET') === 'GET') {
+        await terminal.waitForInput(session)
+        const data = terminal.drainInput(session)
+        writeJson(res, 200, { input: data, closed: session.closed })
+        return
+      }
+      if (req.method === 'POST') {
+        const body = await readJsonBody(req, 64 * 1024)
+        if (body === null) {
+          writeJson(res, 400, { error: 'invalid JSON body' })
+          return
+        }
+        if (typeof body.output === 'string' && body.output !== '') terminal.appendOutput(session, body.output)
+        if (body.closed === true) terminal.close(session)
+        writeJson(res, 200, { ok: true, seq: session.seq })
+        return
+      }
+      writeJson(res, 405, { error: 'method not allowed' }, { allow: 'GET, POST' })
+    },
+  }
+}
+
 /** The agent ingest endpoint (token-authenticated, no browser session). */
 function ingestRoute(service) {
   return {
@@ -433,6 +510,7 @@ export function makeRoutes(options) {
     panelRoute(options.service, options.connection),
     ingestRoute(options.service),
     flagRoute(options.flagDir),
+    terminalAgentRoute(options.service),
     versionRoute(),
   ]
 }

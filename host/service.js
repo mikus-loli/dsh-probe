@@ -10,6 +10,7 @@
 import { normalizeReport } from './metrics.js'
 import { dropHost as dropEvents, enqueue as enqueueEvent, take as takeEvents } from './events.js'
 import { PingStore, dispatchDue, normalizeTask } from './pingtasks.js'
+import * as terminalSessions from './terminal.js'
 import {
   clear as clearCommand,
   history as commandHistory,
@@ -277,6 +278,50 @@ export class ProbeService {
     // it, and the agent acks them on its next report (Komari's POST fallback).
     const events = takeEvents(host.id, Array.isArray(body?.ackEventIds) ? body.ackEventIds : [], 8)
     return { host: host.name, hostId: host.id, events }
+  }
+
+  /**
+   * Open a terminal session on a host.
+   *
+   * The agent is told to start one through an event; it then long-polls for input
+   * on the agent channel. The session id is the only handle the browser needs.
+   * @param {string} id - host id.
+   */
+  openTerminal(id) {
+    const host = this.store.find(id)
+    if (host === undefined) throw new ProbeError('host not found', 404)
+    const session = terminalSessions.open(id)
+    enqueueEvent(id, 'agent.terminal.open', { sessionId: session.id, shell: '/bin/sh' })
+    return { id: session.id, hostId: id }
+  }
+
+  /** Output accumulated after `since` for one session. */
+  readTerminal(sessionId, since) {
+    const session = terminalSessions.get(sessionId)
+    if (session === undefined) throw new ProbeError('unknown session', 404)
+    return terminalSessions.read(session, since)
+  }
+
+  /** Send keystrokes to one session. */
+  writeTerminal(sessionId, input) {
+    const session = terminalSessions.get(sessionId)
+    if (session === undefined) throw new ProbeError('unknown session', 404)
+    terminalSessions.pushInput(session, input)
+    return { ok: true }
+  }
+
+  /** Close one session (the agent stops its shell). */
+  closeTerminal(sessionId) {
+    const session = terminalSessions.get(sessionId)
+    if (session === undefined) throw new ProbeError('unknown session', 404)
+    terminalSessions.close(session)
+    return { ok: true }
+  }
+
+  /** Resolve a host from its agent token (used by the agent-side channel). */
+  hostByToken(token) {
+    if (typeof token !== 'string' || token === '') return undefined
+    return this.store.hosts.find(host => host.token === token)
   }
 
   /**

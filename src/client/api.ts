@@ -298,6 +298,34 @@ export class ProbeApi {
     return request<{ ok: boolean; error?: string }>('/geo/download', { method: 'POST' })
   }
 
+  /** Open a shell session on one host; the agent starts it on its next report. */
+  async openTerminal(hostId: string): Promise<{ id: string; hostId: string }> {
+    return request<{ id: string; hostId: string }>(
+      `/hosts/${encodeURIComponent(hostId)}/terminal`,
+      { method: 'POST' },
+    )
+  }
+
+  /** Output accumulated since an offset, plus the new offset. */
+  async readTerminal(id: string, since: number): Promise<{ data: string; seq: number; closed: boolean }> {
+    return request<{ data: string; seq: number; closed: boolean }>(
+      `/terminal/${encodeURIComponent(id)}?since=${since}`,
+    )
+  }
+
+  /** Send keystrokes (normally one line ending in a newline). */
+  async writeTerminal(id: string, input: string): Promise<void> {
+    await request(`/terminal/${encodeURIComponent(id)}`, {
+      method: 'POST',
+      body: JSON.stringify({ input }),
+    })
+  }
+
+  /** Close one session. */
+  async closeTerminal(id: string): Promise<void> {
+    await request(`/terminal/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  }
+
   /** Remote commands run on one host, oldest first. */
   async listCommands(hostId: string): Promise<ProbeCommand[]> {
     const body = await request<{ commands: ProbeCommand[] }>(`/hosts/${encodeURIComponent(hostId)}/commands`)

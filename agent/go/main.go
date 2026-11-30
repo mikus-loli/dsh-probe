@@ -34,6 +34,9 @@ func main() {
 		os.Exit(2)
 	}
 
+	agentServer = strings.TrimRight(server, "/")
+	agentToken = token
+
 	agent := &agent{
 		server:   strings.TrimRight(server, "/"),
 		token:    token,
@@ -107,6 +110,18 @@ func (a *agent) run() {
 
 // ingestPath is the panel's agent endpoint.
 const ingestPath = "/auth/dsh-probe/ingest"
+
+// terminalPath is the agent half of a terminal session.
+const terminalPath = "/auth/dsh-probe/terminal"
+
+// terminalWait matches the panel's long-poll hold time.
+const terminalWait = 15 * time.Second
+
+// Set once in main so the background session goroutines can reach the panel.
+var (
+	agentServer string
+	agentToken  string
+)
 
 // sample builds one report from the current counters.
 func (a *agent) sample() report {
@@ -241,6 +256,14 @@ func (a *agent) handleEvents(events []event) {
 			} else {
 				fmt.Printf("dsh-probe-agent: %s %s -> loss\n", kind, target)
 			}
+		case "agent.terminal.open":
+			sessionID, _ := item.Params["sessionId"].(string)
+			shell, _ := item.Params["shell"].(string)
+			startTerminal(sessionID, shell)
+			fmt.Printf("dsh-probe-agent: terminal session %s opened\n", sessionID[:8])
+			a.mu.Lock()
+			a.pendingAck = append(a.pendingAck, item.ID)
+			a.mu.Unlock()
 		case "agent.exec":
 			eventID, _ := item.Params["eventId"].(string)
 			command, _ := item.Params["command"].(string)
