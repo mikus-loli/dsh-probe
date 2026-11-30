@@ -66,3 +66,51 @@ func TestAssetNameMapsArm(t *testing.T) {
 		t.Fatalf("assetName = %q, want prefix %q", name, want)
 	}
 }
+
+// The container bridges must not be summed with the physical NIC: the same bytes
+// traverse both, and counting them twice inflated this host's traffic by 54%.
+func TestSelectNicExcludesVirtualByDefault(t *testing.T) {
+	cases := []struct {
+		name string
+		want bool
+	}{
+		{"eth0", true},
+		{"ens3", true},
+		{"lo", false},
+		{"docker0", false},
+		{"veth12f3bf4", false},
+		{"br-1a2b3c", false},
+		{"virbr0", false},
+		{"wg0", false},
+	}
+	for _, c := range cases {
+		if got := selectNic(c.name, nil, defaultExcludedNics); got != c.want {
+			t.Errorf("selectNic(%q) = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestSelectNicIncludeWins(t *testing.T) {
+	// An explicit allowlist means "only these", even if one looks virtual.
+	include := nicPatterns("docker0,eth*")
+	if !selectNic("docker0", include, defaultExcludedNics) {
+		t.Error("include list must win over the default excludes")
+	}
+	if !selectNic("eth0", include, defaultExcludedNics) {
+		t.Error("glob patterns in the include list must match")
+	}
+	if selectNic("ens3", include, defaultExcludedNics) {
+		t.Error("an interface outside the allowlist must be ignored")
+	}
+}
+
+func TestSelectNicExcludeOverridesDefault(t *testing.T) {
+	// A user who names an interface in the exclude list wins over the defaults.
+	exclude := nicPatterns("eth0")
+	if selectNic("eth0", nil, exclude) {
+		t.Error("explicit exclude must drop the interface")
+	}
+	if !selectNic("docker0", nil, exclude) {
+		t.Error("a user-supplied exclude list replaces the defaults, so docker0 is included")
+	}
+}

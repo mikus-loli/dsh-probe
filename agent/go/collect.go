@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"os"
+	"path/filepath"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -131,8 +132,64 @@ func readDisk(mount string) disk {
 	return disk{Mount: mount, Total: total, Used: used}
 }
 
-// readNetwork sums every non-loopback interface's counters.
+// defaultExcludedNics are the interface families that carry traffic inside the
+// machine rather than to it: bridge/container pairs, virtual bridges, tunnels.
+//
+// Summing them double-counts the same bytes (a container's request leaves eth0
+// and also traverses docker0 and its veth), which inflated the traffic figure by
+// more than 50% on this very host. Komari exposes include/exclude lists for the
+// same reason but defaults to counting everything; for a probe whose traffic
+// number is read as "what this box transferred", excluding them by default is the
+// honest choice. DSPROBE_INCLUDE_NICS / DSPROBE_EXCLUDE_NICS override it.
+var defaultExcludedNics = []string{
+	"docker*", "veth*", "br-*", "virbr*", "cni*", "flannel*", "vxlan*",
+	"tun*", "tap*", "wg*", "tailscale*", "podman*",
+}
+
+// nicPatterns parses a comma-separated interface pattern list.
+func nicPatterns(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+// matchesAny reports whether name matches any glob pattern.
+func matchesAny(name string, patterns []string) bool {
+	for _, pattern := range patterns {
+		if matched, err := filepath.Match(pattern, name); err == nil && matched {
+			return true
+		}
+	}
+	return false
+}
+
+// selectNic decides whether one interface contributes to the totals. Include
+// wins over exclude, exactly as Komari's shouldInclude does; loopback never counts.
+func selectNic(name string, include, exclude []string) bool {
+	if name == "lo" || strings.HasPrefix(name, "lo:") {
+		return false
+	}
+	if len(include) > 0 {
+		return matchesAny(name, include)
+	}
+	return !matchesAny(name, exclude)
+}
+
+// readNetwork sums the counters of the interfaces selected for reporting.
 func readNetwork() network {
+	include := nicPatterns(env("DSPROBE_INCLUDE_NICS", ""))
+	exclude := nicPatterns(env("DSPROBE_EXCLUDE_NICS", ""))
+	if len(exclude) == 0 && len(include) == 0 {
+		exclude = defaultExcludedNics
+	}
+
 	var out network
 	entries, err := os.ReadDir("/sys/class/net")
 	if err != nil {
@@ -140,7 +197,7 @@ func readNetwork() network {
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if name == "lo" {
+		if !selectNic(name, include, exclude) {
 			continue
 		}
 		base := "/sys/class/net/" + name + "/statistics/"

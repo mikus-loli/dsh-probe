@@ -81,7 +81,9 @@ dsh plugin --profile web add github:mikus-loli/dsh-probe
 
   安装脚本会校验 `SHA256SUMS`、把二进制放到 `/usr/local/bin/dsh-probe-agent`，
   并写入 `dsh-probe-agent.service` 后启动。目标机只需要能访问 GitHub，不需要能访问面板。
-- 配置：`DSPROBE_SERVER`、`DSPROBE_TOKEN`、`DSPROBE_NAME`、`DSPROBE_INTERVAL`（默认 3 秒）、`DSPROBE_DISK`（默认 `/`）、`DSPROBE_PUBLIC_IP`（内网/NAT 主机可显式指定出口 IP）。
+- 配置：`DSPROBE_SERVER`、`DSPROBE_TOKEN`、`DSPROBE_NAME`、`DSPROBE_INTERVAL`（默认 3 秒）、`DSPROBE_DISK`（默认 `/`）。
+- 可选：`DSPROBE_PUBLIC_IP`（内网/NAT 主机显式指定上报的出口 IP）、`DSPROBE_INSECURE=1`（接受自签名证书的面板）、`DSPROBE_INCLUDE_NICS` / `DSPROBE_EXCLUDE_NICS`（逗号分隔、支持通配符）。
+- **流量统计只算真实出口网卡**：容器网桥（`docker*`、`veth*`、`br-*`、`cni*`、`wg*`、`tun*` 等）默认排除。同一份字节会同时经过 `eth0` 和 `docker0`，全加会把流量算高一倍。需要覆盖时设 `DSPROBE_EXCLUDE_NICS`，或设 `DSPROBE_INCLUDE_NICS` 只统计指定网卡。
 - 令牌只对一台主机有效；泄露后在面板「轮换令牌」即可作废，然后用新令牌重跑安装脚本。
 - 升级：面板点「升级 agent」会下发版本号，agent 自己从对应 Release 下载、校验 `--version`、原子替换后原地重启。
 - 发布：`git tag v0.4.0 && git push origin v0.4.0`，Actions 会构建四个平台并附上校验和。

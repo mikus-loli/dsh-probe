@@ -106,6 +106,11 @@ DSPROBE_SERVER=$SERVER
 DSPROBE_TOKEN=$TOKEN
 DSPROBE_NAME=$NAME
 DSPROBE_INTERVAL=$INTERVAL
+# Optional, uncomment as needed:
+# DSPROBE_INCLUDE_NICS=eth0,ens*     only count these interfaces
+# DSPROBE_EXCLUDE_NICS=docker*,veth* replaces the built-in virtual-NIC defaults
+# DSPROBE_PUBLIC_IP=1.2.3.4          report this address instead of probing one
+# DSPROBE_INSECURE=1                 accept a self-signed panel certificate
 ENVEOF
 chmod 700 "$ENV_DIR"
 chmod 600 "$ENV_DIR/agent.env"

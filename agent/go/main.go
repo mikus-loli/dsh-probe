@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"crypto/tls"
 	"io"
 	"net/http"
 	"os"
@@ -40,7 +41,7 @@ func main() {
 		interval: durationEnv("DSPROBE_INTERVAL", 3),
 		disk:     env("DSPROBE_DISK", "/"),
 		once:     env("DSPROBE_ONCE", "0") == "1",
-		client:   &http.Client{Timeout: 15 * time.Second},
+		client:   newHTTPClient(),
 	}
 	agent.run()
 }
@@ -248,6 +249,20 @@ func (a *agent) handleEvents(events []event) {
 			}
 		}
 	}
+}
+
+// newHTTPClient builds the reporter's client.
+//
+// DSPROBE_INSECURE=1 skips certificate verification, mirroring Komari's
+// --ignore-unsafe-cert: a panel reached over a self-signed certificate is common
+// on a LAN, and the report carries nothing an eavesdropper could replay for
+// another host (the token is per host).
+func newHTTPClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if env("DSPROBE_INSECURE", "") == "1" {
+		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
+	return &http.Client{Timeout: 15 * time.Second, Transport: transport}
 }
 
 // env reads an environment variable with a fallback.
