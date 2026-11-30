@@ -91,6 +91,55 @@ test('the agent half needs the host token and the right host', async () => {
   }
 })
 
+test('the agent half refuses a browser handshake', async () => {
+  tempHome()
+  const { service } = makeService()
+  const host = service.createHost({ name: 'web-1' })
+  const panel = await startPanel(service)
+  try {
+    const session = terminal.create(host.id)
+    assert.equal(
+      await handshake(`${panel.url}${AGENT_PATH}?id=${session.id}`, {
+        authorization: `Bearer ${host.token}`,
+        origin: 'https://evil.example',
+      }),
+      403,
+      'a page must not reach the agent plane even with a valid token',
+    )
+    assert.equal(
+      await handshake(`${panel.url}${AGENT_PATH}?id=${session.id}`, { authorization: `Bearer ${host.token}` }),
+      101,
+      'a non-browser client with the token is allowed',
+    )
+    terminal.close(session.id)
+  } finally {
+    await panel.close()
+  }
+})
+
+test('the browser half refuses a cross-origin handshake', async () => {
+  tempHome()
+  const { service } = makeService()
+  const host = service.createHost({ name: 'web-1' })
+  const panel = await startPanel(service)
+  try {
+    const session = terminal.create(host.id)
+    assert.equal(
+      await handshake(`${panel.url}${BROWSER_PATH}?id=${session.id}`, { origin: 'https://evil.example' }),
+      403,
+      'cross-site WebSocket hijacking is refused',
+    )
+    assert.equal(
+      await handshake(`${panel.url}${BROWSER_PATH}?id=${session.id}`),
+      101,
+      'a same-origin (or non-browser) client is allowed',
+    )
+    terminal.close(session.id)
+  } finally {
+    await panel.close()
+  }
+})
+
 test('the browser half is fenced to loopback or trusted connections', async () => {
   tempHome()
   const { service } = makeService()

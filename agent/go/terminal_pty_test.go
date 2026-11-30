@@ -25,7 +25,8 @@ func TestTerminalBridgesPTYOverWebSocket(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		if r.URL.Query().Get("token") != "secret" || r.URL.Query().Get("id") != "session-1" {
+		// The token is a header now: a URL is logged by every proxy on the path.
+		if r.Header.Get("Authorization") != "Bearer secret" || r.URL.Query().Get("id") != "session-1" {
 			http.Error(w, "bad request", http.StatusUnauthorized)
 			return
 		}

@@ -94,7 +94,9 @@ dsh plugin --profile web add github:mikus-loli/dsh-probe
 - 数据在 `$DSH_HOME/dsh-probe/`（默认 `~/.dsh`）：`hosts.json`（含 agent 令牌）、`settings.json`、`alerts.json`、`history/<id>.jsonl`。目录 0700，文件 0600；数据 schema 版本化，升级时自动备份为 `*.bak-<时间戳>`。
 - 公开版本清单：`GET /auth/dsh-probe/version.json`（只有版本号，无密钥）。
 - 面板 API `/api/dsh-probe/*` 只接受本机回环或宿主连接信任的请求；反向代理部署需要像其他 UI 插件一样把该路径的 `Host`/`Origin` 改写成回环并去掉转发头。
-- 上报入口 `/auth/dsh-probe/rpc` 不需要浏览器会话（服务器上的 agent 没有会话），由每台主机的令牌鉴权：`POST` 是一次完整的 JSON-RPC 交换，`GET` 带 `Upgrade: websocket` 则升级为长连接。它不提供任何查询能力，令牌只对该主机有效，禁用主机后连 socket 也会被拒。
+- 上报入口 `/auth/dsh-probe/rpc` 不需要浏览器会话（服务器上的 agent 没有会话），由每台主机的令牌鉴权：`POST` 是一次完整的 JSON-RPC 交换，`GET` 带 `Upgrade: websocket` 则升级为长连接。令牌走 `Authorization: Bearer` 头而不是 URL（URL 会被代理写进日志），带 `Origin` 的握手一律拒绝（浏览器才发这个头）。它不提供任何查询能力，令牌只对该主机有效，禁用主机后连 socket 也会被拒。
+- 终端同理：`/auth/dsh-probe/terminal` 是 agent 半条 socket（令牌 + 会话归属校验），`/api/dsh-probe/terminal` 是页面半条 socket（登录 cookie + 同源校验，防跨站 WebSocket 劫持）。
+- 若部署了 `@xgone/dsh-remote` 登录插件，它会给所有路由和 WebSocket 包一层 cookie 网关；探针的 agent 平面需要被它放行，做法见 [docs/SECURITY.md](docs/SECURITY.md)（附幂等补丁脚本 `scripts/patch-dsh-remote.mjs`）。
 
 ## 开发
 

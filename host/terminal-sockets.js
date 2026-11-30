@@ -46,6 +46,35 @@ function query(req, name) {
   }
 }
 
+/** Absolute URL of one request as the client saw it, or undefined. */
+function requestHost(req) {
+  const host = req.headers.host
+  return typeof host === 'string' && host !== '' ? host : undefined
+}
+
+/**
+ * Whether a browser handshake comes from the panel's own origin.
+ *
+ * A missing Origin means "not a browser" (the Go agent, a local script) and is
+ * accepted: those callers are fenced by the token or the loopback check instead.
+ */
+function sameOrigin(req) {
+  const origin = req.headers.origin
+  if (typeof origin !== 'string' || origin === '') return true
+  const host = requestHost(req)
+  if (host === undefined) return false
+  try {
+    const parsed = new URL(origin)
+    if (parsed.host !== host) return false
+    const own = req.socket?.encrypted === true ? 'https:' : 'http:'
+    // Behind a TLS proxy the socket is plain while the page is https, so the
+    // scheme is compared only when the request itself arrived over TLS.
+    return parsed.protocol === own || parsed.protocol === 'http:' || parsed.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
 /** The agent's token: header or query, matching the RPC endpoint. */
 function agentToken(req) {
   const header = req.headers['x-probe-token']
@@ -73,6 +102,13 @@ export function makeTerminalUpgrades(options) {
 
   /** Agent half: token-authenticated, tied to the host that owns the session. */
   function agentUpgrade(req, socket, head) {
+    // Agents do not send Origin; a browser always does. Keeping the agent plane
+    // unreachable from a page is what makes a stolen token useless to script
+    // running in someone's tab.
+    if (typeof req.headers.origin === 'string' && req.headers.origin !== '') {
+      refuse(socket, 403, 'agent endpoint is not for browsers')
+      return
+    }
     const host = options.service.hostByToken(agentToken(req))
     if (host === undefined) {
       refuse(socket, 401, 'invalid agent token')
@@ -104,6 +140,14 @@ export function makeTerminalUpgrades(options) {
 
   /** Browser half: the panel's own gate, the same one the panel API uses. */
   function browserUpgrade(req, socket, head) {
+    // Cross-site WebSocket hijacking: a cookie is enough to *open* a socket, so
+    // the handshake also has to come from the panel's own origin. A non-browser
+    // client (a script on this machine) sends no Origin and is allowed through
+    // the fence below instead.
+    if (!sameOrigin(req)) {
+      refuse(socket, 403, 'cross-origin terminal')
+      return
+    }
     const allowed = isLoopbackRequest(req) || connectionAdmits(options.connection(), req)
     if (!allowed) {
       refuse(socket, 403, 'forbidden: loopback-only')

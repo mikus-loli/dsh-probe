@@ -81,9 +81,6 @@ func (a *agent) wsEndpoint() (string, error) {
 		return "", fmt.Errorf("unsupported scheme %q", parsed.Scheme)
 	}
 	parsed.Path = rpcPath
-	query := parsed.Query()
-	query.Set("token", a.token)
-	parsed.RawQuery = query.Encode()
 	return parsed.String(), nil
 }
 
@@ -104,7 +101,13 @@ func (a *agent) dial() (*safeConn, error) {
 	if env("DSPROBE_INSECURE", "") == "1" {
 		dialer.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 	}
-	conn, response, err := dialer.Dial(endpoint, nil)
+	// The token travels in a header, never in the URL: a query string is copied
+	// into proxy access logs and crash reports, and this token is a credential
+	// for the whole host.
+	headers := http.Header{}
+	headers.Set("Authorization", "Bearer "+a.token)
+	headers.Set("X-Probe-Name", a.name)
+	conn, response, err := dialer.Dial(endpoint, headers)
 	if err != nil {
 		if response != nil {
 			_ = response.Body.Close()

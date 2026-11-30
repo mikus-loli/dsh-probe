@@ -179,7 +179,8 @@ func (s *ptySession) dial() (*websocket.Conn, error) {
 	}
 	parsed.Path = terminalPath
 	query := parsed.Query()
-	query.Set("token", agentToken)
+	// The session id is not a secret; the token is, so it rides in a header and
+	// stays out of access logs.
 	query.Set("id", s.id)
 	parsed.RawQuery = query.Encode()
 
@@ -191,7 +192,9 @@ func (s *ptySession) dial() (*websocket.Conn, error) {
 	if env("DSPROBE_INSECURE", "") == "1" {
 		dialer.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 	}
-	conn, response, err := dialer.Dial(parsed.String(), nil)
+	headers := http.Header{}
+	headers.Set("Authorization", "Bearer "+agentToken)
+	conn, response, err := dialer.Dial(parsed.String(), headers)
 	if err != nil {
 		if response != nil {
 			_ = response.Body.Close()

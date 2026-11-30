@@ -1,7 +1,7 @@
 {
   "name": "@local/dsh-probe",
   "description": "Komari-style server probe inside the dsh web GUI: a lightweight Linux agent pushes CPU / memory / disk / load / network metrics, the Probe panel shows live host cards and 1h-7d trends, threshold alerts fire, and the agent can read the same data with probe_* tools.",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "private": true,
   "type": "module",
   "icon": "icon.svg",
@@ -48,14 +48,16 @@
     "esbuild": "^0.25.10"
   },
   "files": [
-    "agent",
-    "host",
-    "lib",
-    "src",
-    "cordis.patch.yml",
     "README.md",
+    "agent",
+    "cordis.patch.yml",
+    "docs",
+    "host",
     "icon.svg",
-    "locale"
+    "lib",
+    "locale",
+    "scripts",
+    "src"
   ],
   "scripts": {
     "build": "node build.mjs",

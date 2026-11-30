@@ -6,6 +6,33 @@ ship in the same repository but carry independent versions (`host/version.js` an
 of date. Entries that mention `agent.sh` / `agent.mjs` describe releases from
 before 0.4.0, when the agent was still a script.
 
+## 0.7.1 — 2026-12-01
+
+Hardening around the agent plane, after wiring it through a login-gated board.
+
+### Security
+
+- The agent token travels in `Authorization: Bearer` instead of the WebSocket
+  URL: a query string is written into proxy access logs and crash reports, and
+  this token is a credential for a whole host.
+- Both agent endpoints (`/auth/dsh-probe/rpc`, `/auth/dsh-probe/terminal`) now
+  refuse any handshake that carries `Origin`. Browsers always send it, the Go
+  agent never does, so a leaked token cannot be replayed from a page.
+- The page-side terminal socket (`/api/dsh-probe/terminal`) additionally requires
+  `Origin` to match the request host — cross-site WebSocket hijacking is refused
+  even before the cookie gate is considered.
+- `docs/SECURITY.md` states the model, the real residual risk (a host token is
+  equivalent to root on that host) and what would have to change for finer
+  permissions.
+
+### Login-plugin exemption, made repeatable
+
+- `scripts/patch-dsh-remote.mjs` re-applies the two changes the probe needs from
+  `@xgone/dsh-remote` — the upgrade gate honouring the same public paths as the
+  HTTP gate, and a `publicPaths` config option — and refuses to touch a file it
+  does not recognise, so an upstream update cannot produce a half-patch. It is
+  idempotent and supports `--check`.
+
 ## 0.7.0 — 2026-12-01
 
 The terminal becomes a real PTY over its own WebSocket, copied from Komari's

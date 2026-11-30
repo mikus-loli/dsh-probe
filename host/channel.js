@@ -193,6 +193,14 @@ export function createChannel(options) {
         refuse(socket, 404, 'not found')
         return
       }
+      // A browser always sends Origin on a WebSocket handshake; an agent never
+      // does. Rejecting it keeps this plane unreachable from a page context,
+      // which is the one place a leaked token could otherwise be replayed by a
+      // script the operator happens to load.
+      if (typeof req.headers.origin === 'string' && req.headers.origin !== '') {
+        refuse(socket, 403, 'agent endpoint is not for browsers')
+        return
+      }
       const token = handshakeToken(req)
       const host = options.service.hostByToken(token)
       if (host === undefined) {
