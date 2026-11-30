@@ -11,6 +11,12 @@ import { normalizeReport } from './metrics.js'
 import { dropHost as dropEvents, enqueue as enqueueEvent, take as takeEvents } from './events.js'
 import { PingStore, dispatchDue, normalizeTask } from './pingtasks.js'
 import {
+  clear as clearCommand,
+  history as commandHistory,
+  settle as settleCommand,
+  submit as submitCommand,
+} from './commands.js'
+import {
   cachedRegion,
   clearPending,
   createProvider,
@@ -262,11 +268,50 @@ export class ProbeService {
     if ((host.mutedUntil ?? 0) <= now) this.alerts.evaluate(host, sample, this.settings(), now)
     // Results the agent carried back on this report, then whatever work is due.
     this.#takePingResults(host.id, body)
+    // Results for commands submitted from the panel ride the same report.
+    if (Array.isArray(body?.execResults)) {
+      for (const result of body.execResults.slice(0, 8)) settleCommand(host.id, result)
+    }
     this.#dispatchPings(host.id)
     // The response is the only channel back to the agent: pending events ride
     // it, and the agent acks them on its next report (Komari's POST fallback).
     const events = takeEvents(host.id, Array.isArray(body?.ackEventIds) ? body.ackEventIds : [], 8)
     return { host: host.name, hostId: host.id, events }
+  }
+
+  /**
+   * Queue one shell command on a host and return its request id.
+   *
+   * The answer arrives on a later report, so callers poll `commandStatus`.
+   * @param {string} id - host id.
+   * @param {string} command - shell command to run as the agent's user.
+   * @returns {{id: string, at: number}}
+   */
+  submitCommand(id, command) {
+    const host = this.store.find(id)
+    if (host === undefined) throw new ProbeError('host not found', 404)
+    const text = String(command ?? '')
+    if (text.trim() === '') throw new ProbeError('command is required', 400)
+    if (text.length > 4096) throw new ProbeError('command is too long', 400)
+
+    const request = submitCommand(id, text)
+    enqueueEvent(id, 'agent.exec', { eventId: request.id, command: text })
+    return request
+  }
+
+  /** Every command known for one host, with its state and output. */
+  commandHistory(id) {
+    const host = this.store.find(id)
+    if (host === undefined) throw new ProbeError('host not found', 404)
+    return commandHistory(id)
+  }
+
+  /** Remove one command record, or all of them when no id is given. */
+  clearCommands(id, requestId) {
+    const host = this.store.find(id)
+    if (host === undefined) throw new ProbeError('host not found', 404)
+    clearCommand(id, requestId)
+    return { ok: true }
   }
 
   /**

@@ -22,7 +22,8 @@ type report struct {
 	GPU          *gpu       `json:"gpu,omitempty"`
 	IP           string     `json:"ip,omitempty"`
 	ReportedAt   int64      `json:"reportedAt"`
-	Pings        []pingOut  `json:"pings"`
+	Pings        []pingOut   `json:"pings"`
+	ExecResults  []execResult `json:"execResults"`
 	AckEventIDs  []string   `json:"ackEventIds"`
 }
 

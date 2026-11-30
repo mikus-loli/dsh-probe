@@ -2016,3 +2016,106 @@
   font-size: 0.8rem;
   color: var(--probe-text-tertiary);
 }
+
+/* ==========================================================================
+   Remote console
+   ========================================================================== */
+
+.remoteInput {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.remotePrompt {
+  flex: none;
+  font-family: var(--probe-mono);
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--probe-accent);
+}
+
+.remoteField {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 11px;
+  font-family: var(--probe-mono);
+  font-size: 0.8rem;
+  color: var(--probe-text-primary);
+  background: var(--probe-bg-card);
+  border: 1px solid var(--probe-border);
+  border-radius: var(--probe-r-sm);
+  outline: none;
+}
+
+.remoteField:focus {
+  border-color: var(--probe-accent);
+  box-shadow: 0 0 0 3px rgba(232, 102, 138, 0.15);
+}
+
+.commandLog {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.commandEntry {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  background: var(--probe-bg-card);
+  border: 1px solid var(--probe-border);
+  border-radius: var(--probe-r-md);
+}
+
+.commandEntry[data-state='pending'] { border-style: dashed; }
+
+.commandHead {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.commandPrompt {
+  flex: none;
+  font-family: var(--probe-mono);
+  font-weight: 700;
+  color: var(--probe-accent);
+}
+
+.commandLine {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--probe-mono);
+  font-size: 0.78rem;
+  color: var(--probe-text-primary);
+  word-break: break-all;
+}
+
+.commandMeta {
+  flex: none;
+  font-size: 0.7rem;
+  color: var(--probe-text-tertiary);
+}
+
+.commandOut {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  padding: 10px 12px;
+  font-family: var(--probe-mono);
+  font-size: 0.75rem;
+  line-height: 1.6;
+  color: #d6deeb;
+  background: #16101f;
+  border-radius: var(--probe-r-sm);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.commandErr { color: #ffb4be; }

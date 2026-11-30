@@ -14,7 +14,7 @@ import { tt } from './helpers'
 import css from './panel.module.css'
 
 /** The console's sections. */
-type Section = 'hosts' | 'latency' | 'alerts' | 'settings'
+type Section = 'hosts' | 'remote' | 'latency' | 'alerts' | 'settings'
 
 /** One rail entry. */
 interface RailItem {
@@ -32,6 +32,16 @@ const RAIL: RailItem[] = [
         <rect x="3" y="4" width="18" height="7" rx="2" />
         <rect x="3" y="13" width="18" height="7" rx="2" />
         <path d="M7 7.5h.01M7 16.5h.01" />
+      </svg>
+    ),
+  },
+  {
+    key: 'remote',
+    label: 'admin.remote',
+    icon: (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+        <rect x="2.5" y="4" width="19" height="16" rx="2.5" />
+        <path d="m7 10 2.5 2.5L7 15M12.5 15H17" />
       </svg>
     ),
   },

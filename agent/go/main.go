@@ -64,6 +64,7 @@ type agent struct {
 	ipFetched   bool
 	pending     []pingOut
 	pendingAck  []string
+	pendingExec []execResult
 }
 
 // run is the reporting loop: one report per interval, until interrupted.
@@ -89,6 +90,7 @@ func (a *agent) run() {
 			a.mu.Lock()
 			a.pending = nil
 			a.pendingAck = nil
+			a.pendingExec = nil
 			a.mu.Unlock()
 			a.handleEvents(events)
 		}
@@ -169,7 +171,8 @@ func (a *agent) sample() report {
 		GPU:        readGPU(),
 		IP:         a.publicIP,
 		ReportedAt: now.UnixMilli(),
-		Pings:      a.pending,
+		Pings:       a.pending,
+		ExecResults: a.pendingExec,
 		AckEventIDs: a.pendingAck,
 	}
 	if out.Pings == nil {
@@ -238,6 +241,24 @@ func (a *agent) handleEvents(events []event) {
 			} else {
 				fmt.Printf("dsh-probe-agent: %s %s -> loss\n", kind, target)
 			}
+		case "agent.exec":
+			eventID, _ := item.Params["eventId"].(string)
+			command, _ := item.Params["command"].(string)
+			if eventID == "" || command == "" {
+				continue
+			}
+			result := runCommand(eventID, command)
+			a.mu.Lock()
+			a.pendingExec = append(a.pendingExec, result)
+			// Acknowledge in the same breath: the output is the response, and
+			// re-delivering the command would run it twice.
+			a.pendingAck = append(a.pendingAck, item.ID)
+			a.mu.Unlock()
+			state := "ok"
+			if !result.OK {
+				state = "failed"
+			}
+			fmt.Printf("dsh-probe-agent: exec %s: %s\n", state, command)
 		case "agent.switchVersion":
 			target, _ := item.Params["version"].(string)
 			if target == "" || target == version {

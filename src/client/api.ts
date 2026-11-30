@@ -51,6 +51,18 @@ export interface ProbeSample {
   agentVersion: string
 }
 
+/** One remote command and its result. */
+export interface ProbeCommand {
+  id: string
+  command: string
+  at: number
+  state: 'pending' | 'done' | 'failed'
+  code?: number
+  stdout?: string
+  stderr?: string
+  endedAt?: number
+}
+
 /** One host's standing on one latency task. */
 export interface ProbePingResult {
   hostId: string
@@ -284,6 +296,27 @@ export class ProbeApi {
   /** Download the offline GeoIP database and switch to it. */
   async downloadGeoDatabase(): Promise<{ ok: boolean; error?: string }> {
     return request<{ ok: boolean; error?: string }>('/geo/download', { method: 'POST' })
+  }
+
+  /** Remote commands run on one host, oldest first. */
+  async listCommands(hostId: string): Promise<ProbeCommand[]> {
+    const body = await request<{ commands: ProbeCommand[] }>(`/hosts/${encodeURIComponent(hostId)}/commands`)
+    return body.commands ?? []
+  }
+
+  /** Queue one command; the result arrives on a later report. */
+  async runCommand(hostId: string, command: string): Promise<{ id: string; at: number }> {
+    const body = await request<{ request: { id: string; at: number } }>(
+      `/hosts/${encodeURIComponent(hostId)}/commands`,
+      { method: 'POST', body: JSON.stringify({ command }) },
+    )
+    return body.request
+  }
+
+  /** Drop one command record, or all of them. */
+  async clearCommands(hostId: string, id?: string): Promise<void> {
+    const suffix = id === undefined ? '' : `/${encodeURIComponent(id)}`
+    await request(`/hosts/${encodeURIComponent(hostId)}/commands${suffix}`, { method: 'DELETE' })
   }
 
   /** Every latency task with its per-host summary. */

@@ -9,7 +9,7 @@
  */
 
 /** Version of the DSH plugin (panel half + host API). */
-export const PANEL_VERSION = '0.4.7'
+export const PANEL_VERSION = '0.4.9'
 
 /**
  * Version reported by the agent binary (agent/go/version.go).
@@ -18,7 +18,7 @@ export const PANEL_VERSION = '0.4.7'
  * every host look out of date, and it must not force a reinstall of a binary
  * that did not change. Bump this only when the agent code changes.
  */
-export const AGENT_VERSION = '0.4.7'
+export const AGENT_VERSION = '0.4.9'
 
 /** Current on-disk data schema (hosts.json / settings.json). */
 export const SCHEMA_VERSION = 2

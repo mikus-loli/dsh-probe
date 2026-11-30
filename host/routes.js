@@ -104,6 +104,32 @@ async function dispatch(req, res, service, method, rest, url) {
     return
   }
 
+  // /hosts/<id>/commands — remote command channel
+  if (segments[0] === 'hosts' && segments[2] === 'commands') {
+    if (segments.length === 3) {
+      if (method === 'GET') {
+        writeJson(res, 200, { commands: service.commandHistory(segments[1]) })
+        return
+      }
+      if (method === 'POST') {
+        const body = await readJsonBody(req, 8 * 1024)
+        if (body === null) throw new ProbeError('invalid JSON body')
+        writeJson(res, 202, { request: service.submitCommand(segments[1], body.command) })
+        return
+      }
+      if (method === 'DELETE') {
+        writeJson(res, 200, service.clearCommands(segments[1]))
+        return
+      }
+      throw new ProbeError('method not allowed', 405)
+    }
+    if (segments.length === 4 && method === 'DELETE') {
+      writeJson(res, 200, service.clearCommands(segments[1], segments[3]))
+      return
+    }
+    throw new ProbeError('not found', 404)
+  }
+
   // /pings — latency tasks and their samples
   if (segments[0] === 'pings') {
     if (segments.length === 1) {
