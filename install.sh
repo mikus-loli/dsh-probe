@@ -126,9 +126,9 @@ Wants=network-online.target
 # transient failure still retries, while a crash loop stops where an operator
 # can see it in "systemctl status".
 #
-# NOTE: this heredoc is unquoted so $TARGET expands. Backticks are therefore
-# command substitution: never put one in this block, or the shell runs it and
-# pastes its output into the unit file.
+# NOTE: this heredoc is unquoted so the install path expands into ExecStart.
+# A backtick is therefore command substitution here: never put one in this
+# block, or the shell runs it and pastes its output into the unit file.
 StartLimitIntervalSec=300
 StartLimitBurst=6
 
