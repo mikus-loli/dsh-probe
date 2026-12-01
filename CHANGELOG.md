@@ -6,6 +6,32 @@ ship in the same repository but carry independent versions (`host/version.js` an
 of date. Entries that mention `agent.sh` / `agent.mjs` describe releases from
 before 0.4.0, when the agent was still a script.
 
+## 0.8.2 — 2026-12-02
+
+A screenshot pass over every page, at both widths. Three real layout bugs, plus
+the screenshots and the script that produced them.
+
+### Fixed
+
+- **File list actions glued together on desktop.** Five inline actions sat
+  adjacent with `white-space: nowrap`, so the row rendered
+  `RenameModeOwnerDelete`. They are now a flex group with a gap.
+- **File list crushed on a phone.** Five columns in 390px left the name one or
+  two characters per line while the other four kept their width. Below 640px
+  each row is a block: the name leads, `data-label` supplies the field names,
+  and the actions get their own line with tappable padding.
+- **Audit list cut off on a phone.** Same cause, same stacked layout.
+
+### Added
+
+- `docs/ui/` — every page at 1440×1100 and 390×844, plus the phone terminal with
+  a command actually run in it, and a README recording what was wrong.
+- `scripts/screenshots.py` — the CDP walk that produced them, which also prints
+  the horizontal-overflow measurement for the viewport it ran at.
+- `test/styles.test.mjs` already guarded "every referenced class exists"; it
+  caught the three classes this change first left defined only inside a media
+  query.
+
 ## 0.8.1 — 2026-12-02
 
 The 0.8.0 release did not go out: CI caught two tests that only passed on this

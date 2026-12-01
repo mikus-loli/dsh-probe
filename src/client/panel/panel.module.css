@@ -473,6 +473,25 @@
 
 .rowOpen { text-align: right; }
 
+/* Base rules for the stacked table. The layout only changes under the 640px
+   breakpoint below, but the classes are referenced at every width, and a class
+   that only exists inside a media query is a class nobody can reason about. */
+.stackTable { width: 100%; }
+
+.stackPrimary { font-weight: 500; }
+
+.rowActions { white-space: nowrap; }
+
+/* Row actions sit side by side with a real gap: `white-space: nowrap` on the
+   buttons plus adjacent inline elements glued them into "RenameModeOwnerDelete"
+   the moment there was more than one action. */
+.actionGroup {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  justify-content: flex-end;
+}
+
 /* ==========================================================================
    Buttons
    ========================================================================== */
@@ -2210,3 +2229,70 @@
 .auditExec { color: #7dd3fc; }
 
 .auditDanger { color: #ffb4be; }
+
+/* ==========================================================================
+   Tables on a phone: one card per row
+   ==========================================================================
+   Five columns do not fit 390px: the name column collapsed to one or two
+   characters per line while the other four kept their width. Below 640px each
+   row becomes a small block instead, with the field name carried by
+   `data-label`, and the actions move onto their own line. */
+
+@media (max-width: 640px) {
+  .stackTable thead { display: none; }
+
+  .stackTable,
+  .stackTable tbody,
+  .stackTable tr,
+  .stackTable td {
+    display: block;
+    width: 100%;
+  }
+
+  .stackTable tr {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--probe-border-light);
+  }
+
+  .stackTable tr:last-child { border-bottom: none; }
+
+  .stackTable tbody td {
+    padding: 2px 0;
+    border-bottom: none;
+    text-align: left;
+  }
+
+  /* The name is the row's title: it reads first and never wraps oddly. */
+  .stackTable td.stackPrimary {
+    padding-bottom: 4px;
+    font-weight: 600;
+    word-break: break-all;
+  }
+
+  /* Every other cell shows "label value" on one line. */
+  .stackTable tbody td[data-label]:not([data-label=''])::before {
+    content: attr(data-label);
+    display: inline-block;
+    min-width: 68px;
+    color: var(--probe-text-soft);
+    font-size: 0.7rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  .stackTable td.rowActions {
+    padding-top: 8px;
+    text-align: left;
+  }
+
+  .stackTable .actionGroup {
+    justify-content: flex-start;
+    gap: 6px 16px;
+  }
+
+  /* Touch targets: a 12px inline link is not tappable. */
+  .stackTable .linkButton {
+    padding: 4px 0;
+    font-size: 0.74rem;
+  }
+}

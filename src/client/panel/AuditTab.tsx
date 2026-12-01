@@ -95,7 +95,7 @@ export function AuditTab({ api, hosts }: { api: ProbeApi; hosts: ProbeHost[] }) 
           ? <p className={css.muted}>{tt('audit.empty')}</p>
           : (
             <div className={css.tableWrap}>
-              <table className={css.table}>
+              <table className={`${css.table} ${css.stackTable}`}>
                 <thead>
                   <tr>
                     <th>{tt('audit.when')}</th>
@@ -108,13 +108,15 @@ export function AuditTab({ api, hosts }: { api: ProbeApi; hosts: ProbeHost[] }) 
                 <tbody>
                   {ordered.map((entry, index) => (
                     <tr key={`${entry.at}-${index}`}>
-                      <td className={css.mono}>{new Date(entry.at).toLocaleString()}</td>
-                      <td className={css.mono}>
+                      <td className={`${css.mono} ${css.stackPrimary}`} data-label={tt('audit.when')}>
+                        {new Date(entry.at).toLocaleString()}
+                      </td>
+                      <td className={css.mono} data-label={tt('audit.action')}>
                         <span className={tone(entry.action)}>{entry.action}</span>
                       </td>
-                      <td className={css.mono}>{entry.actor}</td>
-                      <td className={css.mono}>{entry.host ?? entry.hostId ?? ''}</td>
-                      <td className={css.auditTarget}>
+                      <td className={css.mono} data-label={tt('audit.actor')}>{entry.actor}</td>
+                      <td className={css.mono} data-label={tt('audit.host')}>{entry.host ?? entry.hostId ?? ''}</td>
+                      <td className={css.auditTarget} data-label={tt('audit.target')}>
                         {entry.target}
                         {entry.detail !== '' && <span className={css.auditDetail}>{entry.detail}</span>}
                       </td>

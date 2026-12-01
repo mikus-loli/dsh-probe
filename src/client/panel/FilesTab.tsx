@@ -222,7 +222,7 @@ export function FilesTab({ api, hosts }: { api: ProbeApi; hosts: ProbeHost[] }) 
         </div>
 
         <div className={css.tableWrap}>
-          <table className={css.table}>
+          <table className={`${css.table} ${css.stackTable}`}>
             <thead>
               <tr>
                 <th>{tt('files.name')}</th>
@@ -235,7 +235,7 @@ export function FilesTab({ api, hosts }: { api: ProbeApi; hosts: ProbeHost[] }) 
             <tbody>
               {entries.map(entry => (
                 <tr key={entry.name}>
-                  <td>
+                  <td data-label={tt('files.name')} className={css.stackPrimary}>
                     <button
                       type="button"
                       className={css.fileName}
@@ -258,10 +258,11 @@ export function FilesTab({ api, hosts }: { api: ProbeApi; hosts: ProbeHost[] }) 
                       {entry.name}
                     </button>
                   </td>
-                  <td className={css.mono}>{size(entry)}</td>
-                  <td className={css.mono}>{entry.mode}</td>
-                  <td className={css.mono}>{when(entry.modTime)}</td>
-                  <td className={css.rowOpen}>
+                  <td className={css.mono} data-label={tt('files.size')}>{size(entry)}</td>
+                  <td className={css.mono} data-label={tt('files.mode')}>{entry.mode}</td>
+                  <td className={css.mono} data-label={tt('files.modified')}>{when(entry.modTime)}</td>
+                  <td className={`${css.rowOpen} ${css.rowActions}`} data-label="">
+                    <div className={css.actionGroup}>
                     <button type="button" className={css.linkButton} onClick={() => { void rename(entry) }}>
                       {tt('files.rename')}
                     </button>
@@ -279,6 +280,7 @@ export function FilesTab({ api, hosts }: { api: ProbeApi; hosts: ProbeHost[] }) 
                     <button type="button" className={css.linkButton} onClick={() => { void remove(entry) }}>
                       {tt('action.delete')}
                     </button>
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -295,11 +297,11 @@ export function FilesTab({ api, hosts }: { api: ProbeApi; hosts: ProbeHost[] }) 
             <button type="button" className={css.ghostButton} onClick={() => { setMatches([]) }}>{tt('action.close')}</button>
           </div>
           <div className={css.tableWrap}>
-            <table className={css.table}>
+            <table className={`${css.table} ${css.stackTable}`}>
               <tbody>
                 {matches.map(match => (
                   <tr key={`${match.path}:${match.line ?? 0}`}>
-                    <td>
+                    <td data-label={tt('files.name')} className={css.stackPrimary}>
                       <button
                         type="button"
                         className={css.fileName}
@@ -312,9 +314,9 @@ export function FilesTab({ api, hosts }: { api: ProbeApi; hosts: ProbeHost[] }) 
                         {match.name}
                       </button>
                     </td>
-                    <td className={css.mono}>{match.path}</td>
-                    <td className={css.mono}>{match.line === undefined ? '' : `:${match.line}`}</td>
-                    <td className={css.muted}>{match.text ?? ''}</td>
+                    <td className={css.mono} data-label="path">{match.path}</td>
+                    <td className={css.mono} data-label="line">{match.line === undefined ? '' : `:${match.line}`}</td>
+                    <td className={css.muted} data-label="text">{match.text ?? ''}</td>
                   </tr>
                 ))}
               </tbody>
