@@ -24,8 +24,9 @@ the screenshots and the script that produced them.
 
 ### Added
 
-- `docs/ui/` — every page at 1440×1100 and 390×844, plus the phone terminal with
-  a command actually run in it, and a README recording what was wrong.
+- `docs/ui/` — every page at 1440×1100 and 390×844, the phone terminal with a
+  command actually run in it, a 360px spot check, and a README recording what was
+  wrong. Horizontal overflow measures 0 at all three widths.
 - `scripts/screenshots.py` — the CDP walk that produced them, which also prints
   the horizontal-overflow measurement for the viewport it ran at.
 - `test/styles.test.mjs` already guarded "every referenced class exists"; it
