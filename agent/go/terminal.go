@@ -34,11 +34,15 @@ const (
 	// terminalRetention is how long a PTY survives its socket dropping, so a
 	// network blip does not kill a running build.
 	terminalRetention = 5 * time.Minute
-	// terminalPingInterval is the keepalive on the terminal socket.
-	terminalPingInterval = 30 * time.Second
-	// terminalWriteWait bounds one frame write.
-	terminalWriteWait = 10 * time.Second
 )
+
+// terminalWriteWait bounds one frame write. A variable so a test can make the
+// deadline shorter than the heartbeat, which is the shape of the bug it guards.
+var terminalWriteWait = 10 * time.Second
+
+// terminalPingInterval is the keepalive on the terminal socket. A variable so a
+// test can drive several heartbeat cycles without waiting 30s each.
+var terminalPingInterval = 30 * time.Second
 
 // terminalPath is the agent half of a terminal session.
 const terminalPath = "/auth/dsh-probe/terminal"
@@ -152,11 +156,12 @@ func (s *ptySession) run() {
 			continue
 		}
 		attached = true
-		s.pump(conn)
+		reason := s.pump(conn)
 		_ = conn.Close()
 		if s.exited.Load() || s.terminated.Load() {
 			return
 		}
+		fmt.Printf("dsh-probe-agent: terminal %s: socket ended (%s)\n", shortID(s.id), reason)
 		deadline = time.Now().Add(terminalRetention)
 		fmt.Printf("dsh-probe-agent: terminal %s: detached, keeping the shell for %s\n", shortID(s.id), terminalRetention)
 		time.Sleep(2 * time.Second)
@@ -206,7 +211,10 @@ func (s *ptySession) dial() (*websocket.Conn, error) {
 }
 
 // pump copies bytes both ways until the socket or the shell ends.
-func (s *ptySession) pump(conn *websocket.Conn) {
+//
+// The returned string is why it stopped, for the log: "closed" is the panel, and
+// anything else is a read or write failure worth seeing.
+func (s *ptySession) pump(conn *websocket.Conn) string {
 	var writeMu sync.Mutex
 	write := func(kind int, data []byte) error {
 		writeMu.Lock()
@@ -220,7 +228,16 @@ func (s *ptySession) pump(conn *websocket.Conn) {
 
 	done := make(chan struct{})
 	var once sync.Once
-	finish := func() { once.Do(func() { close(done) }) }
+	var reason string
+	var reasonMu sync.Mutex
+	finish := func(why string) {
+		reasonMu.Lock()
+		if reason == "" {
+			reason = why
+		}
+		reasonMu.Unlock()
+		once.Do(func() { close(done) })
+	}
 
 	// PTY -> socket.
 	go func() {
@@ -229,12 +246,12 @@ func (s *ptySession) pump(conn *websocket.Conn) {
 			read, err := s.file.Read(buffer)
 			if read > 0 {
 				if writeErr := write(websocket.BinaryMessage, buffer[:read]); writeErr != nil {
-					finish()
+					finish("pty->socket: " + writeErr.Error())
 					return
 				}
 			}
 			if err != nil {
-				finish()
+				finish("pty read: " + err.Error())
 				return
 			}
 		}
@@ -249,11 +266,15 @@ func (s *ptySession) pump(conn *websocket.Conn) {
 			case <-done:
 				return
 			case <-ticker.C:
+				// Refresh the deadline: it is absolute and persists on the
+				// connection, so the one left by the last data write has long
+				// expired by the time an idle session pings.
 				writeMu.Lock()
+				_ = conn.SetWriteDeadline(time.Now().Add(terminalWriteWait))
 				err := conn.WriteMessage(websocket.PingMessage, nil)
 				writeMu.Unlock()
 				if err != nil {
-					finish()
+					finish("ping: " + err.Error())
 					return
 				}
 			}
@@ -262,10 +283,11 @@ func (s *ptySession) pump(conn *websocket.Conn) {
 
 	// socket -> PTY.
 	go func() {
-		defer finish()
+		defer func() { finish("socket closed by peer") }()
 		for {
 			kind, data, err := conn.ReadMessage()
 			if err != nil {
+				finish("read: " + err.Error())
 				return
 			}
 			if kind == websocket.BinaryMessage {
@@ -287,12 +309,20 @@ func (s *ptySession) pump(conn *websocket.Conn) {
 				// The operator closed the terminal: kill the shell instead of
 				// keeping it for a reattach nobody is waiting for.
 				s.terminated.Store(true)
+				finish("terminate from panel")
 				return
 			}
 		}
 	}()
 
 	<-done
+	reasonMu.Lock()
+	why := reason
+	reasonMu.Unlock()
+	if why == "" {
+		why = "closed"
+	}
+	return why
 }
 
 // killGroup takes down the shell and everything it started.

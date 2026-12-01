@@ -6,6 +6,22 @@ ship in the same repository but carry independent versions (`host/version.js` an
 of date. Entries that mention `agent.sh` / `agent.mjs` describe releases from
 before 0.4.0, when the agent was still a script.
 
+## 0.7.2 — 2026-12-01
+
+A terminal that dropped its own connection every 30 seconds.
+
+### Agent
+
+- The keepalive ping inherited the absolute write deadline left by the last data
+  write. After 30 seconds of silence that deadline is in the past, so the ping
+  failed instantly with `i/o timeout`, the socket closed, and the page showed
+  "session ended" once per heartbeat — while the shell itself was healthy.
+  The ping now sets its own deadline.
+- `pump` reports why it stopped (`ping: …`, `read: …`, `terminate from panel`)
+  instead of ending silently, which is how this was found.
+- `terminalPingInterval` / `terminalWriteWait` are variables so a test can make
+  the heartbeat outlive the write timeout; the new test fails without the fix.
+
 ## 0.7.1 — 2026-12-01
 
 Hardening around the agent plane, after wiring it through a login-gated board.
