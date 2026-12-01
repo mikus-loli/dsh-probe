@@ -6,6 +6,24 @@ ship in the same repository but carry independent versions (`host/version.js` an
 of date. Entries that mention `agent.sh` / `agent.mjs` describe releases from
 before 0.4.0, when the agent was still a script.
 
+## 0.8.1 — 2026-12-02
+
+The 0.8.0 release did not go out: CI caught two tests that only passed on this
+machine, and fixing them exposed a real bug.
+
+### Fixed
+
+- `chown` treated `uid: 0` / `gid: 0` as "not specified", because the `-1`
+  sentinel was driven by the value rather than by the key's presence. Ownership
+  to root was therefore silently skipped — the one operation where a silent
+  no-op is worst. Numeric ids are now parsed strictly (negative, fractional and
+  non-numeric ids are refused) and `0` reaches the syscall.
+- Two tests assumed this host: the login-banner test hard-coded `root` (CI runs
+  as `runner`), and the chown test asserted a privileged syscall succeeds (CI
+  cannot). Both now assert what is true wherever they run, and the unprivileged
+  branch — the kernel's refusal must be reported, not swallowed — has its own
+  test.
+
 ## 0.8.0 — 2026-12-02
 
 Remote control learns Komari's safety model: an off switch, a login-banner

@@ -15,7 +15,10 @@ func TestWarningBlockIsMarked(t *testing.T) {
 	if !strings.Contains(block, motdStart) || !strings.Contains(block, motdEnd) {
 		t.Fatalf("block is not marked:\n%s", block)
 	}
-	for _, want := range []string{"dsh.example.com:3080", "root", "dsh-probe-agent", "DSPROBE_DISABLE_REMOTE=1"} {
+	// The account is whatever the agent runs as, so the test must not assume
+	// root: CI runs this as `runner`, and the point of the line is that it names
+	// the real account, not a fixed one.
+	for _, want := range []string{"dsh.example.com:3080", currentUser(), "dsh-probe-agent", "DSPROBE_DISABLE_REMOTE=1"} {
 		if !strings.Contains(block, want) {
 			t.Fatalf("block does not mention %q:\n%s", want, block)
 		}

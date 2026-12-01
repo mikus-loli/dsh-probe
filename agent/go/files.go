@@ -421,30 +421,23 @@ func parseMode(raw string) (os.FileMode, error) {
 // -1 is "leave this side alone", which is what os.Chown expects for an
 // unspecified field.
 func resolveOwnership(args map[string]any) (int, int, error) {
+	// -1 means "leave this side alone", which is what os.Chown expects. The
+	// presence of the key decides that, not the value: `uid: 0` is root, and
+	// treating it as "unset" would silently skip the change someone asked for.
 	uid, gid := -1, -1
-	if raw, ok := args["uid"]; ok {
-		switch value := raw.(type) {
-		case float64:
-			uid = int(value)
-		case string:
-			parsed, err := strconv.Atoi(value)
-			if err != nil {
-				return 0, 0, fmt.Errorf("uid %q is not a number", value)
-			}
-			uid = parsed
+	if raw, ok := args["uid"]; ok && raw != nil {
+		parsed, err := parseID(raw, "uid")
+		if err != nil {
+			return 0, 0, err
 		}
+		uid = parsed
 	}
-	if raw, ok := args["gid"]; ok {
-		switch value := raw.(type) {
-		case float64:
-			gid = int(value)
-		case string:
-			parsed, err := strconv.Atoi(value)
-			if err != nil {
-				return 0, 0, fmt.Errorf("gid %q is not a number", value)
-			}
-			gid = parsed
+	if raw, ok := args["gid"]; ok && raw != nil {
+		parsed, err := parseID(raw, "gid")
+		if err != nil {
+			return 0, 0, err
 		}
+		gid = parsed
 	}
 	if name, _ := args["owner"].(string); name != "" {
 		account, err := user.Lookup(name)
@@ -472,6 +465,37 @@ func resolveOwnership(args map[string]any) (int, int, error) {
 		return 0, 0, errors.New("uid, gid, owner or group is required")
 	}
 	return uid, gid, nil
+}
+
+// parseID reads a numeric uid or gid out of JSON, which delivers numbers as
+// float64 and ids as either form.
+func parseID(raw any, label string) (int, error) {
+	switch value := raw.(type) {
+	case float64:
+		// JSON numbers arrive as float64; a fractional or negative id is not an id.
+		if value != float64(int(value)) || value < 0 {
+			return 0, fmt.Errorf("%s %v is not a non-negative integer", label, value)
+		}
+		return int(value), nil
+	case int:
+		if value < 0 {
+			return 0, fmt.Errorf("%s %d is negative", label, value)
+		}
+		return value, nil
+	case int64:
+		if value < 0 {
+			return 0, fmt.Errorf("%s %d is negative", label, value)
+		}
+		return int(value), nil
+	case string:
+		parsed, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || parsed < 0 {
+			return 0, fmt.Errorf("%s %q is not a non-negative integer", label, value)
+		}
+		return parsed, nil
+	default:
+		return 0, fmt.Errorf("%s must be a number or a numeric string", label)
+	}
 }
 
 // runSearch walks a tree for a name, or for a string inside files.

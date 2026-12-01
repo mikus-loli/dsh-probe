@@ -136,14 +136,30 @@ func TestFileOpChown(t *testing.T) {
 	if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// Keep the current user: nothing to change means an error, and changing to
-	// the same owner must succeed.
+	// Nothing to change is an error.
 	mustFail(t, "chown", map[string]any{"path": path}, "required")
-	result := mustOp(t, "chown", map[string]any{"path": path, "owner": "root", "group": "root"})
-	if result["uid"] != 0 {
-		t.Fatalf("uid = %v, want 0", result["uid"])
-	}
+	// An unknown name is caught before the syscall, deterministically.
 	mustFail(t, "chown", map[string]any{"path": path, "owner": "no-such-user-xyz"}, "unknown owner")
+
+	// Changing ownership needs privilege, so only assert it when the test runs
+	// with some: on CI the runner owns the file and cannot chown it to anyone
+	// else, and a failure there would say nothing about this code.
+	if os.Geteuid() == 0 {
+		result := mustOp(t, "chown", map[string]any{"path": path, "owner": "root", "group": "root"})
+		if result["uid"] != 0 {
+			t.Fatalf("uid = %v, want 0", result["uid"])
+		}
+	} else {
+		// The syscall itself must still be attempted and its refusal reported,
+		// not swallowed: chown to another owner as an unprivileged user fails.
+		failed := runFileOp("req", "chown", map[string]any{"path": path, "uid": 0, "gid": 0})
+		if failed.OK {
+			t.Fatal("an unprivileged chown to uid 0 reported success")
+		}
+		if !strings.Contains(strings.ToLower(failed.Error), "operation not permitted") {
+			t.Fatalf("error = %q, want the kernel's refusal", failed.Error)
+		}
+	}
 }
 
 func TestFileOpSearchByName(t *testing.T) {
@@ -250,5 +266,56 @@ func TestParseMode(t *testing.T) {
 		if got.Perm() != item.want.Perm() {
 			t.Fatalf("parseMode(%q) = %o, want %o", item.in, got.Perm(), item.want.Perm())
 		}
+	}
+}
+
+// `uid: 0` means root, not "unset": a `-1` sentinel driven by the value instead
+// of by the key's presence silently skipped the change.
+func TestChownAcceptsZeroID(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "f.txt")
+	if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	uid, gid, err := resolveOwnership(map[string]any{"uid": float64(0), "gid": float64(0)})
+	if err != nil {
+		t.Fatalf("resolveOwnership: %v", err)
+	}
+	if uid != 0 || gid != 0 {
+		t.Fatalf("uid = %d, gid = %d; want 0, 0", uid, gid)
+	}
+	// An absent key still means "leave it alone".
+	uid, gid, err = resolveOwnership(map[string]any{"uid": float64(0)})
+	if err != nil || uid != 0 || gid != -1 {
+		t.Fatalf("uid = %d, gid = %d, err %v", uid, gid, err)
+	}
+	// And a negative or fractional id is refused rather than coerced.
+	for _, bad := range []any{float64(-1), float64(1.5), "abc", true} {
+		if _, _, err := resolveOwnership(map[string]any{"uid": bad}); err == nil {
+			t.Fatalf("uid %v was accepted", bad)
+		}
+	}
+}
+
+// A refused chown must be reported, not swallowed: this is the branch CI takes
+// when it runs unprivileged.
+func TestChownRefusalSurfaces(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "f.txt")
+	if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result := runFileOp("req", "chown", map[string]any{"path": path, "uid": 0, "gid": 0})
+	if os.Geteuid() == 0 {
+		if !result.OK {
+			t.Fatalf("root should be able to chown: %s", result.Error)
+		}
+		return
+	}
+	if result.OK {
+		t.Fatal("an unprivileged chown to uid 0 reported success")
+	}
+	if !strings.Contains(strings.ToLower(result.Error), "operation not permitted") {
+		t.Fatalf("error = %q, want the kernel's refusal", result.Error)
 	}
 }
