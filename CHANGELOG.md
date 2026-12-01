@@ -6,6 +6,23 @@ ship in the same repository but carry independent versions (`host/version.js` an
 of date. Entries that mention `agent.sh` / `agent.mjs` describe releases from
 before 0.4.0, when the agent was still a script.
 
+## 0.8.3 — 2026-12-02
+
+The settings page, which the first screenshot pass did not read closely enough.
+
+### Fixed
+
+- **The alert-webhook card was 597px tall for ~250px of content.** `.check` is a
+  horizontal checkbox row sized `flex: 1 1 190px`; inside the card's column that
+  basis became a *height*, so each of the two checkboxes stood 190px tall and the
+  block was padded with empty space. A scoped `.notifySection .check` resets the
+  axis: the card is 259px now (323px on a phone) and the checkboxes are 21px.
+
+### Added
+
+- `docs/ui/pc-11-settings.png` and `ph-15-settings-webhook.png` replace the
+  earlier settings shot, and the README records the measurement before and after.
+
 ## 0.8.2 — 2026-12-02
 
 A screenshot pass over every page, at both widths. Three real layout bugs, plus

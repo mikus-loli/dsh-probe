@@ -9,7 +9,7 @@
  */
 
 /** Version of the DSH plugin (panel half + host API). */
-export const PANEL_VERSION = '0.8.2'
+export const PANEL_VERSION = '0.8.3'
 
 /**
  * Version reported by the agent binary (agent/go/version.go).
