@@ -252,6 +252,29 @@ async function dispatch(req, res, service, method, rest, url) {
     return
   }
 
+  // /audit — who did what. Mutating remote-control actions only, newest last.
+  if (segments[0] === 'audit') {
+    if (segments.length === 1) {
+      if (method === 'GET') {
+        const limit = Number(url.searchParams.get('limit') ?? 200)
+        const hostId = url.searchParams.get('host') ?? undefined
+        writeJson(res, 200, {
+          entries: service.auditLog({
+            limit: Number.isFinite(limit) && limit > 0 ? limit : 200,
+            hostId,
+          }),
+        })
+        return
+      }
+      if (method === 'DELETE') {
+        writeJson(res, 200, service.clearAudit())
+        return
+      }
+      throw new ProbeError('method not allowed', 405)
+    }
+    throw new ProbeError('not found', 404)
+  }
+
   // /settings
   if (segments[0] === 'settings' && segments.length === 1) {
     if (method === 'GET') {

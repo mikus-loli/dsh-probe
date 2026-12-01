@@ -161,6 +161,7 @@ export function NodeModal({ api, host, theme, onClose }: { api: ProbeApi; host: 
               <InfoItem label="CPU" value={sample?.cpuModel !== undefined && sample.cpuModel !== '' ? sample.cpuModel : '-'} />
               <InfoItem label="Arch" value={sample?.arch ?? '-'} />
               <InfoItem label="Kernel" value={sample?.kernel ?? '-'} />
+              <InfoItem label={tt('detail.virt')} value={sample?.virtualization !== undefined && sample.virtualization !== '' ? sample.virtualization : '-'} />
               <InfoItem label={tt('card.mem')} value={sample === null ? '-' : `${bytes(sample.memUsed)} / ${bytes(sample.memTotal)}`} />
               <InfoItem label={tt('card.swap')} value={sample === null || sample.swapTotal <= 0 ? '-' : `${bytes(sample.swapUsed)} / ${bytes(sample.swapTotal)}`} />
               <InfoItem label={tt('card.disk')} value={sample === null ? '-' : `${bytes(sample.diskUsed)} / ${bytes(sample.diskTotal)}`} />

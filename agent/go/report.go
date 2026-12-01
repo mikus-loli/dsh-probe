@@ -4,26 +4,27 @@ package main
 // match the panel's normaliser exactly; anything it does not know is dropped
 // there, so a rename here silently loses data.
 type report struct {
-	V            int        `json:"v"`
-	AgentVersion string     `json:"agentVersion"`
-	Hostname     string     `json:"hostname"`
-	OS           string     `json:"os"`
-	Arch         string     `json:"arch"`
-	Kernel       string     `json:"kernel"`
-	Cores        int        `json:"cores"`
-	CPUModel     string     `json:"cpuModel"`
-	Uptime       uint64     `json:"uptime"`
-	CPU          float64    `json:"cpu"`
-	Mem          memory     `json:"mem"`
-	Disk         disk       `json:"disk"`
-	Load         [3]float64 `json:"load"`
-	Net          network    `json:"net"`
-	Conn         conns      `json:"conn"`
-	GPU          *gpu       `json:"gpu,omitempty"`
-	IP           string     `json:"ip,omitempty"`
-	ReportedAt   int64      `json:"reportedAt"`
-	Pings        []pingOut  `json:"pings"`
-	AckEventIDs  []string   `json:"ackEventIds"`
+	V              int        `json:"v"`
+	AgentVersion   string     `json:"agentVersion"`
+	Hostname       string     `json:"hostname"`
+	OS             string     `json:"os"`
+	Arch           string     `json:"arch"`
+	Kernel         string     `json:"kernel"`
+	Cores          int        `json:"cores"`
+	CPUModel       string     `json:"cpuModel"`
+	Virtualization string     `json:"virtualization"`
+	Uptime         uint64     `json:"uptime"`
+	CPU            float64    `json:"cpu"`
+	Mem            memory     `json:"mem"`
+	Disk           disk       `json:"disk"`
+	Load           [3]float64 `json:"load"`
+	Net            network    `json:"net"`
+	Conn           conns      `json:"conn"`
+	GPU            *gpu       `json:"gpu,omitempty"`
+	IP             string     `json:"ip,omitempty"`
+	ReportedAt     int64      `json:"reportedAt"`
+	Pings          []pingOut  `json:"pings"`
+	AckEventIDs    []string   `json:"ackEventIds"`
 }
 
 type memory struct {

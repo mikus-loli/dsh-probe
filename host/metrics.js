@@ -108,6 +108,8 @@ export function normalizeReport(body, now = Date.now()) {
     kernel: typeof body.kernel === 'string' ? body.kernel.slice(0, 128) : '',
     arch: typeof body.arch === 'string' ? body.arch.slice(0, 32) : '',
     cpuModel: typeof body.cpuModel === 'string' ? body.cpuModel.slice(0, 128) : '',
+    // The platform name Komari reports next to the OS ("kvm", "docker", "none").
+    virtualization: typeof body.virtualization === 'string' ? body.virtualization.slice(0, 32) : '',
     cores: Math.round(num(body.cores, 0, 0, 1024)),
     agentVersion: typeof body.agentVersion === 'string' ? body.agentVersion.slice(0, 24) : '',
   }

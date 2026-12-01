@@ -8,6 +8,7 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"fmt"
 	"io"
@@ -34,6 +35,9 @@ func main() {
 
 	agentServer = strings.TrimRight(server, "/")
 	agentToken = token
+	// Komari's --disable-web-ssh, as an environment variable: metrics keep
+	// flowing, every command / terminal / file request is refused.
+	remoteDisabled = env("DSPROBE_DISABLE_REMOTE", "0") == "1"
 
 	agent := &agent{
 		server:            strings.TrimRight(server, "/"),
@@ -82,12 +86,22 @@ type agent struct {
 func (a *agent) run() {
 	fmt.Printf("dsh-probe-agent %s reporting %s -> %s every %s\n", version, a.name, a.server+rpcPath, a.interval)
 
+	// `--once` is the installer's smoke test: it must not touch /etc/motd.
 	if a.once {
 		a.postReport(a.client)
 		if a.failures > 0 {
 			os.Exit(1)
 		}
 		return
+	}
+
+	if remoteDisabled {
+		fmt.Printf("dsh-probe-agent: remote control is disabled (DSPROBE_DISABLE_REMOTE=1)\n")
+	} else {
+		// Name the panel and the account in the login banner: an operator who
+		// finds this machine should be able to tell who can get in, as whom.
+		restore := startRemoteWarning(context.Background())
+		defer restore()
 	}
 
 	var conn *safeConn
@@ -222,19 +236,20 @@ func (a *agent) sample() report {
 	}
 
 	out := report{
-		V:            1,
-		AgentVersion: version,
-		Hostname:     a.name,
-		OS:           readOS(),
-		Arch:         readArch(),
-		Kernel:       readKernel(),
-		Cores:        readCores(),
-		CPUModel:     readCPUModel(),
-		Uptime:       readUptime(),
-		CPU:          cpu,
-		Mem:          readMemory(),
-		Disk:         readDisk(a.disk),
-		Load:         readLoad(),
+		V:              1,
+		AgentVersion:   version,
+		Hostname:       a.name,
+		OS:             readOS(),
+		Arch:           readArch(),
+		Kernel:         readKernel(),
+		Cores:          readCores(),
+		CPUModel:       readCPUModel(),
+		Virtualization: readVirtualization(),
+		Uptime:         readUptime(),
+		CPU:            cpu,
+		Mem:            readMemory(),
+		Disk:           readDisk(a.disk),
+		Load:           readLoad(),
 		Net: network{
 			RxRate:  rxRate,
 			TxRate:  txRate,
@@ -315,6 +330,22 @@ func (a *agent) handleEvent(item event) {
 	if !firstSeen(item.ID) {
 		return
 	}
+	if !remoteControlAllowed(item.Method) {
+		fmt.Fprintf(os.Stderr, "dsh-probe-agent: refused %s: %s\n", item.Method, remoteDisabledMessage)
+		// A refused command must still answer, or the panel waits out its TTL.
+		switch item.Method {
+		case methodExec:
+			if eventID, _ := item.Params["eventId"].(string); eventID != "" {
+				a.postResult(methodTaskResult, execResult{EventID: eventID, OK: false, Code: -1, Stderr: remoteDisabledMessage})
+			}
+		case methodFile:
+			if requestID, _ := item.Params["requestId"].(string); requestID != "" {
+				a.postResult(methodFileResult, fileResult{RequestID: requestID, OK: false, Error: remoteDisabledMessage})
+			}
+		}
+		return
+	}
+
 	switch item.Method {
 	case methodPing:
 		taskID, _ := item.Params["taskId"].(string)

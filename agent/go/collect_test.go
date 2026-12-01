@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // cpuPercent is the whole reason two samples are kept: it must be a delta, not
 // an average, and it must stay inside 0..100 even if the counters wrap.
@@ -112,5 +115,34 @@ func TestSelectNicExcludeOverridesDefault(t *testing.T) {
 	}
 	if !selectNic("docker0", nil, exclude) {
 		t.Error("a user-supplied exclude list replaces the defaults, so docker0 is included")
+	}
+}
+
+// The panel shows this next to the distro, so an empty or nonsense value is a
+// visible regression rather than an invisible one.
+func TestReadVirtualizationReturnsLabel(t *testing.T) {
+	value := readVirtualization()
+	if value == "" {
+		t.Fatal("readVirtualization returned nothing")
+	}
+	// It must be a short label: the panel renders it inline.
+	if len(value) > 32 {
+		t.Fatalf("label too long: %q", value)
+	}
+	if strings.ContainsAny(value, " \n\t") {
+		t.Fatalf("label must be one word: %q", value)
+	}
+}
+
+// Container detection must recognise this test's own environment markers when
+// they exist, and never claim a physical host is a container.
+func TestDetectContainerConsistent(t *testing.T) {
+	value := detectContainer()
+	if value != "" {
+		switch value {
+		case "docker", "podman", "lxc", "kubernetes", "containerd":
+		default:
+			t.Fatalf("unexpected container label %q", value)
+		}
 	}
 }

@@ -47,6 +47,8 @@ export interface ProbeSample {
   kernel: string
   arch: string
   cpuModel: string
+  /** Platform label from the agent: kvm, docker, none, … */
+  virtualization: string
   cores: number
   agentVersion: string
 }
@@ -155,6 +157,18 @@ export interface ProbeAlert {
 }
 
 /** One host as the panel consumes it. */
+/** One audit entry: who did what to which host. */
+export interface ProbeAuditEntry {
+  at: number
+  action: string
+  actor: string
+  host?: string
+  hostId?: string
+  target: string
+  detail: string
+  outcome: string
+}
+
 export interface ProbeHost {
   id: string
   name: string
@@ -364,6 +378,20 @@ export class ProbeApi {
   }
 
   /** Poll one file request until it settles. */
+  /**
+   * The audit trail: mutating remote-control actions, newest last.
+   * @param options.hostId - restrict to one host.
+   */
+  async auditLog(options: { hostId?: string } = {}): Promise<{ entries: ProbeAuditEntry[] }> {
+    const query = options.hostId === undefined ? '' : `?host=${encodeURIComponent(options.hostId)}`
+    return request<{ entries: ProbeAuditEntry[] }>(`/audit${query}`)
+  }
+
+  /** Drop the audit history. */
+  async clearAudit(): Promise<void> {
+    await request('/audit', { method: 'DELETE' })
+  }
+
   async fileOpStatus(hostId: string, requestId: string): Promise<ProbeFileOp> {
     return request<ProbeFileOp>(`/hosts/${encodeURIComponent(hostId)}/files/${encodeURIComponent(requestId)}`)
   }

@@ -418,3 +418,88 @@ func charsToString[T int8 | uint8](raw []T) string {
 	}
 	return string(out)
 }
+
+// readVirtualization names the platform the machine runs on, the way Komari's
+// `unit.Virtualized()` does.
+//
+// It prefers `systemd-detect-virt` because that is the distribution's own answer
+// and covers containers as well as hypervisors. Without it, the DMI product name
+// and the CPUID hypervisor bit are enough for a VPS, and `/proc/1/cgroup` /
+// `/.dockerenv` identify a container. The value is a short label — "kvm",
+// "docker", "none" — because the panel shows it next to the OS, not a sentence.
+func readVirtualization() string {
+	if path, err := exec.LookPath("systemd-detect-virt"); err == nil {
+		if out, err := exec.Command(path).Output(); err == nil {
+			if value := strings.TrimSpace(string(out)); value != "" {
+				return value
+			}
+		}
+	}
+	if container := detectContainer(); container != "" {
+		return container
+	}
+	if vendor := hypervisorVendor(); vendor != "" {
+		return vendor
+	}
+	return "none"
+}
+
+// detectContainer looks for the markers a container runtime leaves behind.
+func detectContainer() string {
+	if _, err := os.Stat("/.dockerenv"); err == nil {
+		return "docker"
+	}
+	if _, err := os.Stat("/run/.containerenv"); err == nil {
+		return "podman"
+	}
+	if raw, err := os.ReadFile("/proc/1/cgroup"); err == nil {
+		text := string(raw)
+		for _, marker := range []struct{ needle, name string }{
+			{"lxc", "lxc"},
+			{"kubepods", "kubernetes"},
+			{"docker", "docker"},
+			{"podman", "podman"},
+			{"containerd", "containerd"},
+		} {
+			if strings.Contains(text, marker.needle) {
+				return marker.name
+			}
+		}
+	}
+	return ""
+}
+
+// hypervisorVendor maps the DMI vendor string of a virtual machine onto the
+// hypervisor's name. Physical hosts report their board vendor, which is why the
+// list is an allowlist rather than "anything that is set".
+func hypervisorVendor() string {
+	raw, err := os.ReadFile("/sys/class/dmi/id/sys_vendor")
+	if err != nil {
+		return ""
+	}
+	vendor := strings.ToLower(strings.TrimSpace(string(raw)))
+	for _, candidate := range []struct {
+		match string
+		name  string
+	}{
+		{"kvm", "kvm"},
+		{"qemu", "kvm"},
+		{"vmware", "vmware"},
+		{"microsoft", "hyperv"},
+		{"xen", "xen"},
+		{"virtualbox", "virtualbox"},
+		{"innotek", "virtualbox"},
+		{"parallels", "parallels"},
+		{"bhyve", "bhyve"},
+		{"amazon ec2", "amazon"},
+		{"google", "google"},
+		{"digitalocean", "kvm"},
+		{"alibaba", "alibaba"},
+		{"openstack", "openstack"},
+	} {
+		if strings.Contains(vendor, candidate.match) {
+			return candidate.name
+		}
+	}
+	return ""
+}

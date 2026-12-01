@@ -2189,3 +2189,24 @@
 }
 
 .fileName:hover .fileGlyph { color: var(--probe-accent); }
+
+/* ==========================================================================
+   Audit trail
+   ========================================================================== */
+
+.auditTarget {
+  font-family: var(--probe-mono);
+  font-size: 0.74rem;
+  word-break: break-word;
+}
+
+.auditDetail {
+  display: block;
+  margin-top: 2px;
+  color: var(--probe-text-soft);
+  font-size: 0.7rem;
+}
+
+.auditExec { color: #7dd3fc; }
+
+.auditDanger { color: #ffb4be; }

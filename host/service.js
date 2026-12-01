@@ -7,6 +7,7 @@
  * returns plain values and throws `ProbeError` for an explicit status.
  */
 
+import { AuditLog } from './audit.js'
 import { normalizeReport } from './metrics.js'
 import { ack as ackEvents, dropHost as dropEvents, enqueue as enqueueEvent, take as takeEvents } from './events.js'
 import { PingStore, dispatchDue, normalizeTask } from './pingtasks.js'
@@ -98,6 +99,41 @@ export class ProbeService {
     this.pingStore = new PingStore()
     /** @type {PingTask[]} configured latency tasks */
     this.pingTasks = this.store.getPingTasks()
+    /** Who did what: remote control is powerful, so mutations are recorded. */
+    this.audit = options.audit ?? new AuditLog({ root: this.store.root })
+    /**
+     * Who a panel action is attributed to. The panel API is reachable only
+     * behind the deployment's own authentication, so the remote-access plugin
+     * sets this per request; the tools and the CLI leave it at `local`.
+     */
+    this.actor = options.actor ?? 'local'
+  }
+
+  /**
+   * Record one audit entry.
+   *
+   * Every mutating remote-control path goes through here, so the log stays a
+   * complete record rather than a record of the paths someone remembered.
+   * @param entry - `{action, actor, host, hostId, target, detail, outcome}`.
+   */
+  recordAudit(entry) {
+    try {
+      return this.audit.record(entry)
+    } catch {
+      // An audit failure must never block the operation it describes.
+      return undefined
+    }
+  }
+
+  /** The newest audit entries, optionally for one host. */
+  auditLog(options = {}) {
+    return this.audit.read(options)
+  }
+
+  /** Drop the audit history. */
+  clearAudit() {
+    this.audit.clear()
+    return { ok: true }
   }
 
   /** Settings, kept as the single source for thresholds and retention. */
@@ -307,6 +343,30 @@ export class ProbeService {
   }
 
   /**
+   * Record a file operation, but only when it changes something.
+   *
+   * Reads are not audited: they leave no state behind, and logging them would
+   * bury the lines that matter. Komari draws the same line.
+   */
+  #auditFile(host, op, target, args) {
+    const mutating = ['write', 'create', 'mkdir', 'delete', 'move', 'copy', 'chmod', 'chown']
+    if (!mutating.includes(op)) return
+    const detail = []
+    if (typeof args?.mode === 'string' && args.mode !== '') detail.push(`mode=${args.mode}`)
+    if (typeof args?.owner === 'string' && args.owner !== '') detail.push(`owner=${args.owner}`)
+    if (typeof args?.group === 'string' && args.group !== '') detail.push(`group=${args.group}`)
+    if (typeof args?.content === 'string' && args.content !== '') detail.push(`${args.content.length} bytes (base64)`)
+    this.recordAudit({
+      action: `file.${op}`,
+      actor: this.actor,
+      host: host.name,
+      hostId: host.id,
+      target,
+      detail: detail.join(', '),
+    })
+  }
+
+  /**
    * Queue one file operation on a host.
    * @param {string} id - host id.
    * @param {string} op - list / stat / read / write / mkdir / delete.
@@ -315,13 +375,38 @@ export class ProbeService {
   submitFileOp(id, op, args) {
     const host = this.store.find(id)
     if (host === undefined) throw new ProbeError('host not found', 404)
-    const allowed = ['list', 'stat', 'read', 'write', 'mkdir', 'delete']
+    // The same operation set Komari's agent implements.
+    const allowed = [
+      'list', 'list_roots', 'stat', 'read', 'write', 'create', 'mkdir',
+      'delete', 'move', 'copy', 'chmod', 'chown', 'search',
+    ]
     if (!allowed.includes(op)) throw new ProbeError(`unsupported op: ${String(op)}`, 400)
+
+    // list_roots takes no path; move/copy take two. Everything else is one path.
+    const twoPath = op === 'move' || op === 'copy'
+    if (op === 'list_roots') {
+      const request = submitFile(id, op, {})
+      enqueueEvent(id, 'agent.file', { requestId: request.id, op, args: {}, path: '' })
+      return request
+    }
+    if (twoPath) {
+      const source = String(args?.source ?? '')
+      const destination = String(args?.destination ?? '')
+      if (!source.startsWith('/') || !destination.startsWith('/')) {
+        throw new ProbeError('source and destination must be absolute', 400)
+      }
+      const trimmed = { source, destination }
+      const request = submitFile(id, op, trimmed)
+      enqueueEvent(id, 'agent.file', { requestId: request.id, op, args: trimmed, path: source })
+      this.#auditFile(host, op, `${source} -> ${destination}`, args)
+      return request
+    }
     const path = String(args?.path ?? '')
     if (!path.startsWith('/')) throw new ProbeError('path must be absolute', 400)
 
     const request = submitFile(id, op, { ...args, path })
     enqueueEvent(id, 'agent.file', { requestId: request.id, op, args: { ...args, path }, path })
+    this.#auditFile(host, op, path, args)
     return request
   }
 
@@ -356,6 +441,13 @@ export class ProbeService {
     // Komari's method and parameter name; the session id doubles as the request
     // id the agent echoes on its terminal socket.
     enqueueEvent(id, 'agent.terminal.request', { request_id: session.id, sessionId: session.id })
+    this.recordAudit({
+      action: 'terminal.open',
+      actor: this.actor,
+      host: host.name,
+      hostId: id,
+      target: session.id,
+    })
     return session
   }
 
@@ -373,8 +465,16 @@ export class ProbeService {
 
   /** Close one session (the agent's shell is killed). */
   closeTerminal(sessionId) {
-    if (terminalSessions.get(sessionId) === undefined) throw new ProbeError('unknown session', 404)
+    const session = terminalSessions.get(sessionId)
+    if (session === undefined) throw new ProbeError('unknown session', 404)
     terminalSessions.close(sessionId)
+    this.recordAudit({
+      action: 'terminal.close',
+      actor: this.actor,
+      host: this.store.find(session.hostId)?.name,
+      hostId: session.hostId,
+      target: sessionId,
+    })
     return { ok: true }
   }
 
@@ -401,6 +501,14 @@ export class ProbeService {
 
     const request = submitCommand(id, text)
     enqueueEvent(id, 'agent.exec', { eventId: request.id, command: text })
+    this.recordAudit({
+      action: 'exec',
+      actor: this.actor,
+      host: host.name,
+      hostId: id,
+      target: text,
+      detail: `exit-code awaited (request ${request.id})`,
+    })
     return request
   }
 

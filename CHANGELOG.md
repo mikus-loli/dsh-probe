@@ -6,6 +6,54 @@ ship in the same repository but carry independent versions (`host/version.js` an
 of date. Entries that mention `agent.sh` / `agent.mjs` describe releases from
 before 0.4.0, when the agent was still a script.
 
+## 0.8.0 — 2026-12-02
+
+Remote control learns Komari's safety model: an off switch, a login-banner
+warning, an audit trail, and the rest of its file operations.
+
+### Agent — the switch and the warning
+
+- `DSPROBE_DISABLE_REMOTE=1` refuses `agent.exec`, `agent.file` and
+  `agent.terminal.request` while metrics, latency probes and self-upgrade keep
+  working — upstream's `--disable-web-ssh`. A refused command still answers, so
+  the panel does not wait out its TTL.
+- The login banner gains Komari's warning: which panel can drive this machine and
+  which account it does so as, plus how to turn it off. `/etc/motd` is restored
+  byte-for-byte on shutdown, and `--once` never touches it.
+
+### Agent — file operations
+
+- `move`, `copy`, `chmod`, `chown`, `search`, `list_roots` and `create` join
+  `list`/`stat`/`read`/`write`/`mkdir`/`delete`, so the panel now exposes the
+  same operation set as Komari's file RPCs.
+- `move` falls back to copy+delete across filesystems (EXDEV) and never clobbers;
+  `copy` refuses directories and files past 64 MiB; `chmod` takes octal only
+  (a relative `u+x` would mean something different by the time it runs);
+  `search` matches names or file contents, capped at 500 results and skipping
+  files past 10 MiB.
+- `list_roots` lists real filesystems only — `/proc`, `/sys`, cgroups and friends
+  are filtered out of a picker.
+
+### Panel — audit trail
+
+- `host/audit.js`, ported from Komari's `auditlog`: one JSON line per mutating
+  action (command, terminal, file write/move/chmod/chown/…), with the actor,
+  host and arguments. Reads are deliberately not recorded.
+- Credentials are redacted **before** the line is written: inline URL passwords,
+  `--password=`/`TOKEN=` forms, bearer tokens and private-key blocks.
+- The log is `0600`, bounded (2 MiB, one generation) and survives a corrupt tail.
+- `GET /api/dsh-probe/audit`, `DELETE` to clear, and an Audit page in the console.
+
+### Panel — platform label
+
+- The agent reports the virtualization platform (`kvm`, `docker`, `none`, …) and
+  the node detail shows it next to the kernel, the way Komari does.
+
+### Fixed
+
+- The temporary screenshot account used to verify the UI was removed from every
+  auth store; `probe-shot` no longer authenticates.
+
 ## 0.7.2 — 2026-12-01
 
 A terminal that dropped its own connection every 30 seconds.

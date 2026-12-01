@@ -37,6 +37,7 @@ export function FilesTab({ api, hosts }: { api: ProbeApi; hosts: ProbeHost[] }) 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState<string | null>(null)
+  const [matches, setMatches] = useState<Array<{ name: string; path: string; isDir: boolean; line?: number; text?: string }>>([])
 
   /** Run one operation and wait for the agent's answer. */
   const run = useCallback(async (op: string, args: Record<string, unknown>): Promise<ProbeFileOp | null> => {
@@ -107,6 +108,64 @@ export function FilesTab({ api, hosts }: { api: ProbeApi; hosts: ProbeHost[] }) 
     await browse(path)
   }
 
+  /** Full path of one listing row. */
+  const fullPath = (entry: ProbeFileEntry): string => `${path.replace(/\/$/, '')}/${entry.name}`
+
+  /** Rename: a move within the same directory. */
+  const rename = async (entry: ProbeFileEntry): Promise<void> => {
+    const name = window.prompt(tt('files.renameTo'), entry.name)
+    if (name === null || name.trim() === '' || name === entry.name) return
+    await run('move', { source: fullPath(entry), destination: `${path.replace(/\/$/, '')}/${name.trim()}` })
+    await browse(path)
+  }
+
+  /** Duplicate a file next to itself. */
+  const duplicate = async (entry: ProbeFileEntry): Promise<void> => {
+    if (entry.isDir) return
+    const name = window.prompt(tt('files.copyTo'), `${entry.name}.copy`)
+    if (name === null || name.trim() === '') return
+    await run('copy', { source: fullPath(entry), destination: `${path.replace(/\/$/, '')}/${name.trim()}` })
+    await browse(path)
+  }
+
+  /** Change permissions from an octal mode. */
+  const chmod = async (entry: ProbeFileEntry): Promise<void> => {
+    const mode = window.prompt(tt('files.chmodTo'), '0644')
+    if (mode === null || mode.trim() === '') return
+    await run('chmod', { path: fullPath(entry), mode: mode.trim() })
+    await browse(path)
+  }
+
+  /** Change ownership by user and group name. */
+  const chown = async (entry: ProbeFileEntry): Promise<void> => {
+    const owner = window.prompt(tt('files.chownPrompt'), 'root:root')
+    if (owner === null || owner.trim() === '') return
+    const [userName, groupName] = owner.split(':')
+    const args: Record<string, unknown> = { path: fullPath(entry) }
+    if (userName !== undefined && userName.trim() !== '') args.owner = userName.trim()
+    if (groupName !== undefined && groupName.trim() !== '') args.group = groupName.trim()
+    await run('chown', args)
+    await browse(path)
+  }
+
+  /** Search names, or file contents, below the current directory. */
+  const search = async (): Promise<void> => {
+    const query = window.prompt(tt('files.searchPrompt'))
+    if (query === null || query.trim() === '') return
+    const byContent = window.confirm(tt('files.searchContentAsk'))
+    const result = await run('search', { path, query: query.trim(), content: byContent })
+    const matches = result?.result?.matches
+    if (Array.isArray(matches)) {
+      setMatches(matches.map(item => ({
+        name: String(item.name ?? ''),
+        path: String(item.path ?? ''),
+        isDir: item.isDir === true,
+        line: typeof item.line === 'number' ? item.line : undefined,
+        text: typeof item.text === 'string' ? item.text : undefined,
+      })))
+    }
+  }
+
   const makeDir = async (): Promise<void> => {
     const name = window.prompt(tt('files.newDirName'))
     if (name === null || name.trim() === '') return
@@ -154,6 +213,9 @@ export function FilesTab({ api, hosts }: { api: ProbeApi; hosts: ProbeHost[] }) 
           <button type="button" className={css.ghostButton} disabled={busy} onClick={() => { void makeDir() }}>
             {tt('files.newDir')}
           </button>
+          <button type="button" className={css.ghostButton} disabled={busy} onClick={() => { void search() }}>
+            {tt('files.search')}
+          </button>
           <span className={css.hint}>
             {pending !== null ? tt('files.working') : tt('files.roundTrip')}
           </span>
@@ -200,6 +262,20 @@ export function FilesTab({ api, hosts }: { api: ProbeApi; hosts: ProbeHost[] }) 
                   <td className={css.mono}>{entry.mode}</td>
                   <td className={css.mono}>{when(entry.modTime)}</td>
                   <td className={css.rowOpen}>
+                    <button type="button" className={css.linkButton} onClick={() => { void rename(entry) }}>
+                      {tt('files.rename')}
+                    </button>
+                    {!entry.isDir && (
+                      <button type="button" className={css.linkButton} onClick={() => { void duplicate(entry) }}>
+                        {tt('files.copy')}
+                      </button>
+                    )}
+                    <button type="button" className={css.linkButton} onClick={() => { void chmod(entry) }}>
+                      {tt('files.chmod')}
+                    </button>
+                    <button type="button" className={css.linkButton} onClick={() => { void chown(entry) }}>
+                      {tt('files.chown')}
+                    </button>
                     <button type="button" className={css.linkButton} onClick={() => { void remove(entry) }}>
                       {tt('action.delete')}
                     </button>
@@ -211,6 +287,41 @@ export function FilesTab({ api, hosts }: { api: ProbeApi; hosts: ProbeHost[] }) 
         </div>
         {entries.length === 0 && !busy && <p className={css.muted}>{tt('files.empty')}</p>}
       </div>
+
+      {matches.length > 0 && (
+        <div className={css.section}>
+          <div className={css.sectionHeader}>
+            <span className={css.sectionTitle}>{tt('files.searchResults', { count: matches.length })}</span>
+            <button type="button" className={css.ghostButton} onClick={() => { setMatches([]) }}>{tt('action.close')}</button>
+          </div>
+          <div className={css.tableWrap}>
+            <table className={css.table}>
+              <tbody>
+                {matches.map(match => (
+                  <tr key={`${match.path}:${match.line ?? 0}`}>
+                    <td>
+                      <button
+                        type="button"
+                        className={css.fileName}
+                        onClick={() => {
+                          if (match.isDir) { void browse(match.path); return }
+                          setPath(match.path.replace(/\/[^/]*$/, '') || '/')
+                          void browse(match.path.replace(/\/[^/]*$/, '') || '/')
+                        }}
+                      >
+                        {match.name}
+                      </button>
+                    </td>
+                    <td className={css.mono}>{match.path}</td>
+                    <td className={css.mono}>{match.line === undefined ? '' : `:${match.line}`}</td>
+                    <td className={css.muted}>{match.text ?? ''}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {viewing !== null && (
         <div className={css.section}>

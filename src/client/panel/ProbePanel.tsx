@@ -28,6 +28,7 @@ import { formatOs } from './os-icon'
 import { LatencyTab } from './LatencyTab'
 import { RemoteTab } from './RemoteTab'
 import { TerminalTab } from './TerminalTab'
+import { AuditTab } from './AuditTab'
 import { FilesTab } from './FilesTab'
 import { MonitorPage } from './MonitorPage'
 import { AdminPage } from './AdminPage'
@@ -280,6 +281,7 @@ export function ProbePanel({ api }: { api: ProbeApi }) {
           remote: <RemoteTab api={api} hosts={hosts} />,
           terminal: <TerminalTab api={api} hosts={hosts} />,
           files: <FilesTab api={api} hosts={hosts} />,
+          audit: <AuditTab api={api} hosts={hosts} />,
           latency: <LatencyTab api={api} hosts={hosts.map(host => ({ id: host.id, name: host.name }))} />,
           alerts: (
             <AlertsTab

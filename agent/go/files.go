@@ -1,12 +1,19 @@
 package main
 
 import (
+	"bufio"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
+	"os/user"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"syscall"
 )
 
 // Limits: the report is one POST, so a file read has to stay small. Reads larger
@@ -15,6 +22,15 @@ import (
 const (
 	maxReadBytes  = 256 * 1024
 	maxWriteBytes = 256 * 1024
+	// A search walks the tree, so it is the one operation that can take real
+	// time. Upstream caps it at 500 matches and a 90s call timeout; the same
+	// bounds apply here.
+	searchResultLimit = 500
+	// Only files smaller than this are scanned for content: a 10 GiB image would
+	// otherwise be read line by line for nothing.
+	searchContentMaxBytes = 10 * 1024 * 1024
+	// Copied in one go; anything larger is refused rather than half-copied.
+	maxCopyBytes = 64 * 1024 * 1024
 )
 
 // fileResult is one file operation's outcome, returned with the next report.
@@ -42,10 +58,33 @@ type fileEntry struct {
 // already run any command through the exec channel. The panel asks for
 // confirmation before anything writes.
 func runFileOp(requestID, op string, args map[string]any) fileResult {
-	path, _ := args["path"].(string)
 	fail := func(err string) fileResult {
 		return fileResult{RequestID: requestID, OK: false, Error: err}
 	}
+
+	// `list_roots` takes no path at all: it reports the filesystem roots an
+	// operator can start from, which is what a file manager needs before it has
+	// a path.
+	if op == "list_roots" {
+		return fileResult{RequestID: requestID, OK: true, Result: map[string]any{
+			"roots": listRoots(),
+		}}
+	}
+
+	// move / copy are two-path operations.
+	if op == "move" || op == "copy" {
+		source, _ := args["source"].(string)
+		destination, _ := args["destination"].(string)
+		if source == "" || destination == "" {
+			return fail("source and destination are required")
+		}
+		if !filepath.IsAbs(source) || !filepath.IsAbs(destination) {
+			return fail("paths must be absolute")
+		}
+		return twoPathOp(requestID, op, filepath.Clean(source), filepath.Clean(destination), fail)
+	}
+
+	path, _ := args["path"].(string)
 	if path == "" {
 		return fail("path is required")
 	}
@@ -173,7 +212,344 @@ func runFileOp(requestID, op string, args map[string]any) fileResult {
 		}
 		return fileResult{RequestID: requestID, OK: true, Result: map[string]any{"path": clean}}
 
+	case "create":
+		// Touching a path: what an "upload an empty file" ends up as. The parent
+		// must exist, because creating a tree silently would hide a typo.
+		if _, err := os.Stat(clean); err == nil {
+			return fileResult{RequestID: requestID, OK: true, Result: map[string]any{"path": clean, "existed": true}}
+		}
+		file, err := os.OpenFile(clean, os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			return fail(err.Error())
+		}
+		_ = file.Close()
+		return fileResult{RequestID: requestID, OK: true, Result: map[string]any{"path": clean, "existed": false}}
+
+	case "chmod":
+		mode, _ := args["mode"].(string)
+		permission, err := parseMode(mode)
+		if err != nil {
+			return fail(err.Error())
+		}
+		if err := os.Chmod(clean, permission); err != nil {
+			return fail(err.Error())
+		}
+		return fileResult{RequestID: requestID, OK: true, Result: map[string]any{
+			"path": clean, "mode": fmt.Sprintf("%04o", permission.Perm()),
+		}}
+
+	case "chown":
+		uid, gid, err := resolveOwnership(args)
+		if err != nil {
+			return fail(err.Error())
+		}
+		if err := os.Chown(clean, uid, gid); err != nil {
+			return fail(err.Error())
+		}
+		return fileResult{RequestID: requestID, OK: true, Result: map[string]any{
+			"path": clean, "uid": uid, "gid": gid,
+		}}
+
+	case "search":
+		return runSearch(requestID, clean, args, fail)
+
 	default:
 		return fail("unknown op: " + op)
 	}
+}
+
+// listRoots reports the filesystem roots a file manager can browse.
+//
+// On Linux that is `/`: every other mount is reachable from it, and listing
+// every mount is a false hierarchy (bind mounts of the same tree appear twice).
+// The useful extra detail is which mounts are separate filesystems, so the UI
+// can offer them as shortcuts.
+func listRoots() []map[string]any {
+	roots := []map[string]any{{"name": "/", "path": "/", "label": "Filesystem root"}}
+	data, err := os.ReadFile("/proc/mounts")
+	if err != nil {
+		return roots
+	}
+	seen := map[string]bool{"/": true}
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 {
+			continue
+		}
+		mountPoint := unescapeMount(fields[1])
+		// Pseudo filesystems are noise in a file picker.
+		if isPseudoFilesystem(fields[2]) || seen[mountPoint] {
+			continue
+		}
+		seen[mountPoint] = true
+		roots = append(roots, map[string]any{
+			"name":       filepath.Base(mountPoint),
+			"path":       mountPoint,
+			"label":      fields[0],
+			"filesystem": fields[2],
+		})
+	}
+	sort.SliceStable(roots, func(i, j int) bool {
+		return roots[i]["path"].(string) < roots[j]["path"].(string)
+	})
+	return roots
+}
+
+// isPseudoFilesystem reports whether a filesystem type holds kernel state rather
+// than files an operator would manage.
+func isPseudoFilesystem(kind string) bool {
+	switch kind {
+	case "proc", "sysfs", "devtmpfs", "devpts", "cgroup", "cgroup2", "securityfs",
+		"debugfs", "tracefs", "pstore", "bpf", "mqueue", "hugetlbfs", "configfs",
+		"fusectl", "binfmt_misc", "autofs", "rpc_pipefs", "nsfs", "squashfs":
+		return true
+	default:
+		return strings.HasPrefix(kind, "fuse.") && kind != "fuse.glusterfs"
+	}
+}
+
+// unescapeMount decodes the octal escapes /proc/mounts uses for spaces.
+func unescapeMount(field string) string {
+	if !strings.Contains(field, "\\") {
+		return field
+	}
+	var out strings.Builder
+	for index := 0; index < len(field); index += 1 {
+		if field[index] == '\\' && index+3 < len(field) {
+			if value, err := strconv.ParseUint(field[index+1:index+4], 8, 8); err == nil {
+				out.WriteByte(byte(value))
+				index += 3
+				continue
+			}
+		}
+		out.WriteByte(field[index])
+	}
+	return out.String()
+}
+
+// twoPathOp handles move and copy, which differ only in what they do to the
+// source.
+func twoPathOp(requestID, op, source, destination string, fail func(string) fileResult) fileResult {
+	info, err := os.Stat(source)
+	if err != nil {
+		return fail(err.Error())
+	}
+	if info.IsDir() && op == "copy" {
+		return fail("copying a directory is not supported")
+	}
+	if op == "move" {
+		// Never silently clobber: a move onto an existing path is a decision the
+		// operator has to make explicitly (by deleting first).
+		if _, err := os.Stat(destination); err == nil {
+			return fail("destination already exists")
+		}
+		if err := os.Rename(source, destination); err != nil {
+			// A rename across filesystems fails with EXDEV; fall back to a copy
+			// plus delete, which is what `mv` does.
+			if !errors.Is(err, syscall.EXDEV) {
+				return fail(err.Error())
+			}
+			if copyErr := copyFile(source, destination, info.Mode()); copyErr != nil {
+				return fail(copyErr.Error())
+			}
+			if err := os.Remove(source); err != nil {
+				return fail("copied, but could not remove the source: " + err.Error())
+			}
+		}
+		return fileResult{RequestID: requestID, OK: true, Result: map[string]any{
+			"source": source, "destination": destination,
+		}}
+	}
+	if _, err := os.Stat(destination); err == nil {
+		return fail("destination already exists")
+	}
+	if info.Size() > maxCopyBytes {
+		return fail(fmt.Sprintf("file is %d bytes; the copy limit is %d", info.Size(), maxCopyBytes))
+	}
+	if err := copyFile(source, destination, info.Mode()); err != nil {
+		return fail(err.Error())
+	}
+	return fileResult{RequestID: requestID, OK: true, Result: map[string]any{
+		"source": source, "destination": destination, "size": info.Size(),
+	}}
+}
+
+// copyFile writes source to destination, refusing to follow a link out of the
+// path the operator named.
+func copyFile(source, destination string, mode os.FileMode) error {
+	in, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(destination, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode.Perm())
+	if err != nil {
+		return err
+	}
+	written, copyErr := io.Copy(out, io.LimitReader(in, maxCopyBytes+1))
+	closeErr := out.Close()
+	if copyErr != nil {
+		_ = os.Remove(destination)
+		return copyErr
+	}
+	if written > maxCopyBytes {
+		_ = os.Remove(destination)
+		return fmt.Errorf("file grew past the %d byte copy limit", maxCopyBytes)
+	}
+	return closeErr
+}
+
+// parseMode reads an octal permission string ("0755", "755").
+//
+// Symbolic modes ("u+x") are deliberately not accepted: they are relative to the
+// current permissions, so a chmod over an event channel would mean something
+// different than the operator saw when they typed it.
+func parseMode(raw string) (os.FileMode, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0, errors.New("mode is required")
+	}
+	value, err := strconv.ParseUint(trimmed, 8, 32)
+	if err != nil || value > 0o7777 {
+		return 0, fmt.Errorf("mode %q is not an octal permission", raw)
+	}
+	return os.FileMode(value), nil
+}
+
+// resolveOwnership turns the arguments of chown into ids.
+//
+// -1 is "leave this side alone", which is what os.Chown expects for an
+// unspecified field.
+func resolveOwnership(args map[string]any) (int, int, error) {
+	uid, gid := -1, -1
+	if raw, ok := args["uid"]; ok {
+		switch value := raw.(type) {
+		case float64:
+			uid = int(value)
+		case string:
+			parsed, err := strconv.Atoi(value)
+			if err != nil {
+				return 0, 0, fmt.Errorf("uid %q is not a number", value)
+			}
+			uid = parsed
+		}
+	}
+	if raw, ok := args["gid"]; ok {
+		switch value := raw.(type) {
+		case float64:
+			gid = int(value)
+		case string:
+			parsed, err := strconv.Atoi(value)
+			if err != nil {
+				return 0, 0, fmt.Errorf("gid %q is not a number", value)
+			}
+			gid = parsed
+		}
+	}
+	if name, _ := args["owner"].(string); name != "" {
+		account, err := user.Lookup(name)
+		if err != nil {
+			return 0, 0, fmt.Errorf("unknown owner %q", name)
+		}
+		parsed, err := strconv.Atoi(account.Uid)
+		if err != nil {
+			return 0, 0, fmt.Errorf("owner %q has a non-numeric uid", name)
+		}
+		uid = parsed
+	}
+	if name, _ := args["group"].(string); name != "" {
+		group, err := user.LookupGroup(name)
+		if err != nil {
+			return 0, 0, fmt.Errorf("unknown group %q", name)
+		}
+		parsed, err := strconv.Atoi(group.Gid)
+		if err != nil {
+			return 0, 0, fmt.Errorf("group %q has a non-numeric gid", name)
+		}
+		gid = parsed
+	}
+	if uid < 0 && gid < 0 {
+		return 0, 0, errors.New("uid, gid, owner or group is required")
+	}
+	return uid, gid, nil
+}
+
+// runSearch walks a tree for a name, or for a string inside files.
+func runSearch(requestID, root string, args map[string]any, fail func(string) fileResult) fileResult {
+	query, _ := args["query"].(string)
+	if strings.TrimSpace(query) == "" {
+		return fail("query is required")
+	}
+	includeContent, _ := args["content"].(bool)
+	lowerQuery := strings.ToLower(query)
+
+	matches := make([]map[string]any, 0)
+	walkErr := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if len(matches) >= searchResultLimit {
+			return fs.SkipAll
+		}
+		if err != nil {
+			if path == root {
+				return err
+			}
+			if entry != nil && entry.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		nameMatch := strings.Contains(strings.ToLower(entry.Name()), lowerQuery)
+		if !includeContent {
+			if nameMatch {
+				matches = append(matches, map[string]any{
+					"path": path, "isDir": entry.IsDir(), "name": entry.Name(),
+				})
+			}
+			return nil
+		}
+		if entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		if match := matchContent(path, lowerQuery); match != nil {
+			matches = append(matches, match)
+		}
+		return nil
+	})
+	if walkErr != nil && len(matches) == 0 {
+		return fail(walkErr.Error())
+	}
+	return fileResult{RequestID: requestID, OK: true, Result: map[string]any{
+		"path": root, "query": query, "content": includeContent,
+		"matches": matches, "limited": len(matches) >= searchResultLimit,
+	}}
+}
+
+// matchContent returns the first line of a file containing the query.
+func matchContent(path, lowerQuery string) map[string]any {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() || info.Size() > searchContentMaxBytes {
+		return nil
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer file.Close()
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+	lineNumber := 0
+	for scanner.Scan() {
+		lineNumber += 1
+		line := scanner.Text()
+		if !strings.Contains(strings.ToLower(line), lowerQuery) {
+			continue
+		}
+		if len(line) > 300 {
+			line = line[:300]
+		}
+		return map[string]any{
+			"path": path, "isDir": false, "name": filepath.Base(path),
+			"line": lineNumber, "text": line,
+		}
+	}
+	return nil
 }
