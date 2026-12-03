@@ -24,12 +24,26 @@ function referencedClasses() {
   return names
 }
 
+/**
+ * Classes the module file defines that the bundler does NOT prefix.
+ *
+ * `.probe-theme`, `.view-btn` and friends belong to the vendored Mikus theme:
+ * they arrive as literal class names on the element, so the stylesheet refers to
+ * them without a `css.x` import and they must not be reported as unused.
+ */
+const THEME_SCOPE_CLASSES = new Set(['probe'])
+
 /** Every top-level class the stylesheet defines. */
 function definedClasses() {
   const css = readFileSync(join(panelDir, 'panel.module.css'), 'utf8')
   const names = new Set()
   for (const match of css.matchAll(/^\.([A-Za-z][\w]*)/gm)) names.add(match[1])
   return names
+}
+
+/** The subset of {@link definedClasses} that a component must reference. */
+function moduleClasses() {
+  return new Set([...definedClasses()].filter(name => !THEME_SCOPE_CLASSES.has(name)))
 }
 
 test('every class a component references is defined', () => {
@@ -39,6 +53,6 @@ test('every class a component references is defined', () => {
 
 test('no stylesheet class is left unused', () => {
   const referenced = referencedClasses()
-  const unused = [...definedClasses()].filter(name => !referenced.has(name)).sort()
+  const unused = [...moduleClasses()].filter(name => !referenced.has(name)).sort()
   assert.deepEqual(unused, [], `unused in panel.module.css: ${unused.join(', ')}`)
 })

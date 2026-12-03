@@ -35,6 +35,7 @@ import { AdminPage } from './AdminPage'
 import { NodeModal } from './NodeModal'
 import { SettingsBody } from './SettingsPage'
 import { flagUrl, hasFlag } from './flag'
+import { initialTheme, themeBridge, type ResolvedTheme } from '../theme-source'
 import css from './panel.module.css'
 
 /** The Komari Mikus mascot, inlined so the panel needs no asset route. */
@@ -126,22 +127,30 @@ export function ProbePanel({ api }: { api: ProbeApi }) {
 
   /**
    * Light or dark for the wall and the detail modal. Both surfaces mount their
-   * own theme root, so the choice has to live above them.
+   * own theme root, so the choice has to live above them — but it is the shell's
+   * choice, not ours: the panel rides on whatever DSH's Appearance setting
+   * resolved to, so the probe never looks out of place next to the rest of the
+   * GUI. `toggleTheme` asks the shell to switch, which repaints everything.
    */
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    try {
-      const saved = window.localStorage.getItem('dsh-probe-theme')
-      if (saved === 'dark' || saved === 'light') return saved
-    } catch { /* storage may be blocked; fall back to light */ }
-    return 'light'
-  })
+  const [theme, setTheme] = useState<ResolvedTheme>(initialTheme)
+
+  useEffect(() => {
+    const bridge = themeBridge()
+    if (bridge === null) return
+    // Re-read on mount: the shell may have resolved a different palette between
+    // this component's first render and the effect running.
+    setTheme(bridge.current())
+    return bridge.subscribe(() => { setTheme(bridge.current()) })
+  }, [])
 
   const toggleTheme = (): void => {
-    setTheme(current => {
-      const next = current === 'dark' ? 'light' : 'dark'
-      try { window.localStorage.setItem('dsh-probe-theme', next) } catch { /* ignore */ }
-      return next
-    })
+    const bridge = themeBridge()
+    if (bridge === null) {
+      // No shell theme service: keep the panel usable on its own.
+      setTheme(current => current === 'dark' ? 'light' : 'dark')
+      return
+    }
+    bridge.toggle()
   }
 
   /** Which console section is open. */

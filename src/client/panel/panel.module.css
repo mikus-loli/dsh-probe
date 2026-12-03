@@ -97,10 +97,23 @@
   -webkit-font-smoothing: antialiased;
 }
 
-/* Dark palette: the host GUI sets data-dsw-theme on <html>; the panel mirrors
-   the same signal through its own attribute so the two never fight. */
+/* Dark palette.
+
+   The shell marks its resolved palette with `body[data-ds-dark-theme]` — that is
+   the attribute `@deepseek-ai/dsh-client-ui-theme` writes, and the one every
+   other DSH surface keys off. The panel used to look for `[data-dsw-theme]`,
+   which nothing ever set, so the console stayed light no matter what: that is
+   why the admin pages ignored dark mode while the wall (which carries its own
+   `data-theme`) switched correctly. `.page[data-probe-theme="dark"]` is kept for
+   a harness that drives the panel attribute directly.
+
+   This file is a CSS module, but attribute selectors need no escaping here: the
+   build only rewrites `.class` tokens, so `body[data-ds-dark-theme]` passes
+   through verbatim. Writing `:global(...)` instead would be emitted literally
+   and never match — which is exactly why the previous `[data-dsw-theme]` rule
+   did nothing at all. */
 .page[data-probe-theme='dark'],
-:global([data-dsw-theme='dark']) .page {
+body[data-ds-dark-theme] .page {
   --probe-bg-primary: #0f0a15;
   --probe-bg-secondary: #1a1225;
   --probe-bg-tertiary: #241a32;
@@ -889,14 +902,32 @@
 }
 
 .settingsRow {
-  display: flex;
+  /* A grid, not a wrapped flex row: the checkbox label grows to 519px inside a
+     flex container (`.check` is sized `1 1 190px`), which pushed the two
+     inputs to the far right and left ~400px of dead space in the middle of
+     every rule row. The columns are fixed here so the label stays next to its
+     controls.
+     No border or background of its own: the row already sits inside the
+     section card, and a same-coloured box inside it was a frame within a
+     frame. A hairline between rows is enough to group them. */
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 14px;
-  flex-wrap: wrap;
-  padding: 12px 14px;
-  background: var(--probe-bg-secondary);
-  border: 1px solid var(--probe-border);
-  border-radius: var(--probe-r-sm);
+  padding: 12px 2px;
+  background: none;
+  border: none;
+  border-radius: 0;
+}
+
+.settingsRow + .settingsRow {
+  border-top: 1px solid var(--probe-border-light);
+}
+
+/* Inside a grid the label takes its content width, not a flex basis. */
+.settingsRow .check {
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .settingsRow[data-disabled='true'] {
@@ -960,18 +991,16 @@
   box-shadow: 0 0 0 3px rgba(232, 102, 138, 0.15);
 }
 
-.inlineInput input {
-  width: 68px;
-  height: 100%;
-  padding: 0;
-  font-size: 0.82rem;
-  font-family: var(--probe-mono);
-  font-variant-numeric: tabular-nums;
-  color: var(--probe-text-primary);
-  background: transparent;
-  border: none;
-  outline: none;
+
+
+.inlineInput {
+  /* The shell hugs its content instead of filling the grid cell; the cell is
+     `1fr` only so the checkbox label on the left can grow. */
+  justify-self: start;
+  width: fit-content;
 }
+
+
 
 .input:focus,
 .inlineInput:focus {
@@ -1034,6 +1063,47 @@
 .field select:focus {
   border-color: var(--probe-accent);
   box-shadow: 0 0 0 3px rgba(232, 102, 138, 0.15);
+}
+
+/* A number field inside `.inlineInput` shares an outlined shell with its unit.
+   The rule above is `.field input[type='number']` (0,2,1); a bare
+   `.inlineInput input` (0,1,1) lost to it, so every such field drew a second
+   border inside the shell — a frame in a frame. This rule is more specific
+   (0,3,1) and comes later, so the shell alone owns the frame. */
+.field .inlineInput input[type='number'],
+.field .inlineInput input[type='text'],
+.field .inlineInput input:not([type]) {
+  width: 68px;
+  height: 100%;
+  padding: 0;
+  font-size: 0.82rem;
+  font-family: var(--probe-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--probe-text-primary);
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  outline: none;
+  box-shadow: none;
+}
+
+/* The same specificity problem for a select: `.field select` also draws the
+   frame, so the retention row had a box inside its box. A select additionally
+   stretches to its longest option, which inside the grid's `1fr` column made the
+   control span the whole card — hence the fixed width here. */
+.field .inlineInput select {
+  width: 68px;
+  height: 100%;
+  padding: 0;
+  font-size: 0.82rem;
+  font-family: var(--probe-mono);
+  color: var(--probe-text-primary);
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  outline: none;
+  box-shadow: none;
+  cursor: pointer;
 }
 
 .unit {
@@ -1215,12 +1285,16 @@
 }
 
 .notifySection {
+  /* Same visual weight as a rule row — a tinted panel inside the section card
+     was a third style in one card. A separator above it keeps the grouping. */
   flex-direction: column;
   align-items: stretch;
   gap: 12px;
-  padding: 16px;
-  background: var(--probe-bg-tertiary);
-  border-radius: var(--probe-r-md);
+  margin-top: 4px;
+  padding: 14px 2px 0;
+  background: none;
+  border-top: 1px solid var(--probe-border-light);
+  border-radius: 0;
 }
 
 /* `.check` is sized for a horizontal row (`flex: 1 1 190px`). Inside this column
@@ -1777,9 +1851,6 @@
 }
 
 @media (max-width: 640px) {
-}
-
-@media (max-width: 640px) {
   /* A settings row holds a label plus one or two number fields. Wrapping them
      flexibly reads as a staircase on a phone (Threshold right, Hold left on the
      next line), so switch to a two-column grid: label across the top, then the
@@ -2304,4 +2375,49 @@
     padding: 4px 0;
     font-size: 0.74rem;
   }
+}
+
+/* ==========================================================================
+   Theme icons the theme's own reset swallows
+   ==========================================================================
+   The theme opens with `* { margin: 0; padding: 0 }`. Scoping every rule under
+   `[data-dsh-probe-view] .probe-theme` turned that into a (0,2,0) selector, which
+   outranks the theme's own `.theme-toggle svg { width: 18px; height: 18px }`
+   (0,1,1). The icons therefore had no box at all: the header buttons measured 12×12
+   and the sun/moon glyph was 0×0, so the theme switch looked absent rather than
+   broken. These rules outrank the reset and restore the icon boxes. */
+.probe-theme .view-btn svg,
+.probe-theme .theme-toggle svg,
+.probe-theme .lang-toggle svg,
+.probe-theme .login-btn svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  display: block;
+}
+
+/* The buttons themselves need a real hit area; the reset removed their padding. */
+.probe-theme .view-btn,
+.probe-theme .theme-toggle,
+.probe-theme .lang-toggle,
+.probe-theme .login-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+  min-width: 32px;
+  min-height: 32px;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+
+.probe-theme .view-btn:hover,
+.probe-theme .theme-toggle:hover,
+.probe-theme .lang-toggle:hover,
+.probe-theme .login-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-secondary);
 }

@@ -6,6 +6,46 @@ ship in the same repository but carry independent versions (`host/version.js` an
 of date. Entries that mention `agent.sh` / `agent.mjs` describe releases from
 before 0.4.0, when the agent was still a script.
 
+## 0.8.4 — 2026-12-03
+
+The probe stops keeping its own idea of day and night.
+
+### Fixed
+
+- **The theme switch was invisible.** The button measured 12×12 with a 0×0 icon.
+  Two causes stacked: the theme's `* { margin: 0; padding: 0 }` is scoped by the
+  build into `[data-dsh-probe-view] .probe-theme *` (0,2,0), which outranks the
+  theme's own `.theme-toggle svg { width: 18px; height: 18px }` (0,1,1); and the
+  button rendered only the icon matching the *current* theme, while the theme
+  shows both and hides one with `data-theme`. Rendering only the "right" icon
+  therefore displayed the one the theme hides in every state. The panel now
+  renders both icons, exactly as upstream does, and carries higher-specificity
+  sizing rules plus a real hit area (30×30).
+- **The console ignored dark mode.** Its dark palette was keyed off
+  `.page[data-probe-theme='dark']` — an attribute nothing ever set — and
+  `[data-dsw-theme='dark']`, which is not the attribute DSH writes. The shell
+  marks its resolved palette on `body[data-ds-dark-theme]`; the console now keys
+  off that, so it flips with the rest of the GUI.
+
+### Changed
+
+- **The panel follows the shell's theme instead of remembering its own.** It used
+  to store a private preference in `localStorage['dsh-probe-theme']`, so the probe
+  could sit in dark mode while everything around it was light. A new
+  `src/client/theme-source.ts` bridges `ctx.theme`: the panel reads
+  `getTheme().active.colorScheme` and the switch calls `setTheme()`, so both move
+  together. Because the theme plugin is not a hard dependency, the bridge is
+  installed through a scoped `ctx.inject(['theme'], …)` — a plain
+  `ctx.get('theme')` in `apply` ran before the theme plugin had loaded, returned
+  `undefined`, and silently left the panel private again.
+
+### Build
+
+- `:global(...)` does not exist for this project's CSS-module plugin: it only
+  rewrites `.class` tokens, so `:global(x)` reached the bundle verbatim as invalid
+  CSS. The previous `:global([data-dsw-theme='dark'])` rule had never matched
+  anything. Attribute selectors are written plainly now.
+
 ## 0.8.3 — 2026-12-02
 
 The settings page, which the first screenshot pass did not read closely enough.

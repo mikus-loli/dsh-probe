@@ -16,6 +16,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 // Type-only: pulls the LocaleNamespaceMap merge table.
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
 import { ProbeApi } from './api'
+import { setThemeBridge, type ResolvedTheme } from './theme-source'
 import { en, zh, type ProbeKey } from './locales'
 import { setRuntimeTranslate, tt } from './panel/helpers'
 import { ProbePanel } from './panel/ProbePanel'
@@ -88,6 +89,36 @@ export function apply(ctx: ClientContext): void {
 
   // The panel's plain-text callers read the active locale through this seat.
   try { setRuntimeTranslate(ctx.locale.bind(NS)) } catch { /* document-language fallback stays */ }
+
+  /**
+   * Follow the shell's theme instead of keeping a private copy.
+   *
+   * `theme` is provided by `@deepseek-ai/dsh-client-ui-theme`. It is not a hard
+   * dependency of this plugin — the probe must still mount when that plugin is
+   * absent — so the bridge is installed from a scoped `ctx.inject`: the child
+   * context is created only once the service exists, and torn down with it.
+   * A plain `ctx.get('theme')` in `apply` was not enough: plugin load order put
+   * this module first, the lookup returned `undefined`, and the panel silently
+   * kept its own private theme.
+   *
+   * Reads go through `getTheme()`, whose snapshot already collapsed `system` to
+   * a concrete palette — the same value the shell painted the GUI with.
+   */
+  ctx.inject(['theme'], child => {
+    const theme = child.theme as unknown as {
+      getTheme(): { active: { colorScheme: ResolvedTheme } }
+      setTheme(id: string): void
+    }
+    child.effect(() => {
+      const read = (): ResolvedTheme => theme.getTheme().active.colorScheme
+      setThemeBridge({
+        current: read,
+        toggle: () => { theme.setTheme(read() === 'dark' ? 'light' : 'dark') },
+        subscribe: listener => child.on('theme/change', listener),
+      })
+      return () => { setThemeBridge(null) }
+    }, 'dsh-probe: theme bridge')
+  })
 
   const api = new ProbeApi()
   const slots = ctx.slots as {

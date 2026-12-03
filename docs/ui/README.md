@@ -19,6 +19,8 @@
 | `ph-12-terminal-open` | 手机端：终端连上并在真 PTY 里执行命令 |
 | `ph-13-wall-360` / `ph-14-files-360` | 360×780 的更窄视口，兜底检查 |
 | `ph-15-settings-webhook` | 手机端设置页滚到 webhook 区块（卡片高度修复后的样子） |
+| `pc-12-console-light` / `pc-13-console-dark` | 探针后台（管理台）跟随 DSH 主题的亮/暗两态 |
+| `pc-14-wall-header-dark` | 暗色下监控墙顶栏右侧，主题切换按钮与太阳/月亮图标 |
 
 ## 这一轮截图发现并修掉的问题
 
@@ -47,3 +49,31 @@
 ```
 
 它会登录、点进探针、逐个切换管理台分区并截图，最后打印一次横向溢出测量结果。
+
+## 主题一致性（0.8.4）
+
+这一轮修的是「探针不跟 DSH」的问题，三处根因各不相同：
+
+1. **主题切换按钮看不见**（用户报「日常模式和黑夜模式切换按键不显示」）。实测按钮只有
+   12×12、内部 `svg` 是 0×0。原因是主题的 `* { margin: 0; padding: 0 }` 被构建作用域化成
+   `[data-dsh-probe-view] .probe-theme *`（0,2,0），压过主题自身的
+   `.theme-toggle svg { width: 18px; height: 18px }`（0,1,1）。在 `panel.module.css` 里补了
+   特异性更高的图标尺寸与按钮热区规则。
+   此外按钮只渲染「当前主题那个」图标，而上游是**两个图标同时在 DOM**、由
+   `[data-theme="dark"]` 显隐；两者叠加导致两种主题下都显示被隐藏的那个，于是彻底空白。
+   改成按上游两个图标都渲染。
+2. **探针后台（管理台）不跟 DSH 主题**。`.page` 的深色规则挂在
+   `.page[data-probe-theme='dark']` 与 `[data-dsw-theme='dark']` 上：前者没有任何组件设置过，
+   后者不是 DSH 真实属性（DSH 写的是 `body[data-ds-dark-theme]`）。改为
+   `body[data-ds-dark-theme] .page`。
+3. **探针自己维护一份主题状态**。`ProbePanel` 用 `localStorage['dsh-probe-theme']` 独立记忆，
+   于是可能 DSH 是亮的、探针是暗的。改为新增 `theme-source.ts` 桥接 DSH 的 `ctx.theme`：
+   面板读 `getTheme().active.colorScheme`，切换按钮调 `setTheme()`，两边永远一致。
+
+顺带修掉一个隐藏很久的构建缺陷：这套简易 CSS module 插件只改写 `.类名`，不认识
+`:global(...)`，会把它原样写进产物（浏览器视为无效）。原来的 `:global([data-dsw-theme='dark'])`
+因此**从未生效**——这也解释了为什么以前后台怎么都暗不下来。现在属性选择器直接写，不加
+`:global()`。
+
+截图：`pc-12` / `pc-13` 是同一个管理台在两种主题下的实测结果（背景 `#f8f6f9` ↔ `#0f0a15`，
+文字同步翻转）；`pc-14` 是暗色顶栏右侧那个开关的放大图，`svg` 实测 18×18、按钮 30×30。
