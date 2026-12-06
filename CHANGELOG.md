@@ -6,6 +6,43 @@ ship in the same repository but carry independent versions (`host/version.js` an
 of date. Entries that mention `agent.sh` / `agent.mjs` describe releases from
 before 0.4.0, when the agent was still a script.
 
+## 0.9.0 — 2026-12-06
+
+The file manager stops refusing large files.
+
+### Added
+
+- **Chunked file transfer.** `read` and `write` used to be capped at 256 KiB per
+  call, which made the manager useless for exactly the files one reaches for it
+  with: logs, disk images, database dumps. Both now take `offset` and carry at
+  most 2 MiB per chunk, so any file up to 8 GiB moves through the same two ops —
+  the panel simply repeats them. A read reply carries `total`, `offset`, `next`
+  and `eof`, so the caller knows where it is without guessing; a write reply
+  echoes the same, and a write that runs past the `total` it declared is
+  rejected rather than silently growing the file.
+- **Upload, download, and a progress line.** The file manager gained an upload
+  button and a per-row download button. Downloads stream window by window into a
+  blob; uploads seek and write in place, four chunks in flight after the first
+  (the first chunk alone creates and truncates, so it must land first).
+- **Editing past the old limit.** Files up to 512 KiB open in the editor and save
+  back through the same chunked path; anything larger downloads instead.
+
+### Changed
+
+- **The file RPC accepts large bodies.** Two separate caps had to move: the
+  panel's file endpoint (512 KiB → 4 MiB) and the agent RPC endpoint (1 MiB →
+  4 MiB). A 2 MiB chunk is ~2.7 MiB once base64-encoded, which is why the chunk
+  size and the body cap are not the same number.
+- **A file op is now one window, not one file.** `host/files.js` still expires a
+  request after 60 seconds, which is right: a large transfer is many short
+  requests rather than one long one, so a stalled window cannot wedge the queue.
+
+### Fixed
+
+- **`read` reported its offset as a native `int`.** On a 64-bit host that
+  serializes fine, but it made the reply's field types depend on the
+  architecture; both `read` and `write` now emit `int64` consistently.
+
 ## 0.8.4 — 2026-12-03
 
 The probe stops keeping its own idea of day and night.

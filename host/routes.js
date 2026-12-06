@@ -147,7 +147,7 @@ async function dispatch(req, res, service, method, rest, url) {
         return
       }
       if (method === 'POST') {
-        const body = await readJsonBody(req, 512 * 1024)
+        const body = await readJsonBody(req, 4 * 1024 * 1024)
         if (body === null) throw new ProbeError('invalid JSON body')
         writeJson(res, 202, { request: service.submitFileOp(segments[1], String(body.op ?? ''), body.args ?? {}) })
         return
@@ -391,7 +391,7 @@ function rpcRoute(service, rpc) {
         writeJson(res, 403, errorResponse(null, RPC_ERROR.invalidRequest, 'host is disabled'))
         return
       }
-      const text = await readTextBody(req, 1024 * 1024)
+      const text = await readTextBody(req, 4 * 1024 * 1024)
       if (text === null) {
         writeJson(res, 413, errorResponse(null, RPC_ERROR.parse, 'body too large'))
         return

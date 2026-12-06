@@ -8,7 +8,12 @@
 
 import { randomUUID } from 'node:crypto'
 
-/** How long a file request may stay unanswered. */
+/**
+ * How long a file request may stay unanswered.
+ *
+ * One window of a transfer is one request, so this only has to cover a single
+ * chunk — a large file is many requests, not one long one.
+ */
 const REQUEST_TTL_MS = 60 * 1000
 
 /** Per-host request records. */

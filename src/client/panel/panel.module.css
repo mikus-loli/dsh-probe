@@ -2265,6 +2265,12 @@ body[data-ds-dark-theme] .page {
 
 .fileName:hover { color: var(--probe-accent); }
 
+/* The real file input stays out of the layout: the toolbar button opens it, so
+   it must not take a row of its own or show a second, native picker. */
+.hiddenInput {
+  display: none;
+}
+
 .fileEditor {
   width: 100%;
   min-height: 260px;

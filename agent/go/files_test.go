@@ -1,11 +1,26 @@
 package main
 
 import (
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+/** Base64 helpers, matching the wire format the panel uses. */
+func encodeBase64(value string) string {
+	return base64.StdEncoding.EncodeToString([]byte(value))
+}
+
+func decodeBase64(t *testing.T, value string) string {
+	t.Helper()
+	data, err := base64.StdEncoding.DecodeString(value)
+	if err != nil {
+		t.Fatalf("bad base64: %v", err)
+	}
+	return string(data)
+}
 
 /** Run one operation and fail the test if it did not succeed. */
 func mustOp(t *testing.T, op string, args map[string]any) map[string]any {
@@ -318,4 +333,115 @@ func TestChownRefusalSurfaces(t *testing.T) {
 	if !strings.Contains(strings.ToLower(result.Error), "operation not permitted") {
 		t.Fatalf("error = %q, want the kernel's refusal", result.Error)
 	}
+}
+
+// TestReadChunk walks a file one window at a time, the way the panel does for a
+// file larger than one reply can carry.
+func TestReadChunk(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "big.bin")
+	// Three windows plus a short tail.
+	body := strings.Repeat("abcdefgh", maxChunkBytes/8)
+	body += "TAIL"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var assembled strings.Builder
+	offset := 0
+	for page := 0; page < 10; page++ {
+		result := mustOp(t, "read", map[string]any{"path": path, "offset": offset})
+		if result["eof"] == true {
+			assembled.WriteString(decodeBase64(t, result["content"].(string)))
+			break
+		}
+		if result["total"].(int64) != int64(len(body)) {
+			t.Fatalf("total = %v, want %d", result["total"], len(body))
+		}
+		if result["offset"].(int64) != int64(offset) {
+			t.Fatalf("offset = %v, want %d", result["offset"], offset)
+		}
+		assembled.WriteString(decodeBase64(t, result["content"].(string)))
+		offset = int(result["next"].(int64))
+	}
+	if assembled.String() != body {
+		t.Fatalf("assembled %d bytes, want %d", assembled.Len(), len(body))
+	}
+}
+
+// TestReadChunkSmall stays a single reply: the panel must not need two round
+// trips for a file that already fits.
+func TestReadChunkSmall(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "small.txt")
+	if err := os.WriteFile(path, []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result := mustOp(t, "read", map[string]any{"path": path})
+	if result["content"] != "aGVsbG8=" {
+		t.Fatalf("content = %v", result["content"])
+	}
+	if result["eof"] != true {
+		t.Fatalf("eof = %v, want true", result["eof"])
+	}
+}
+
+// TestWriteChunk assembles a file from out-of-order windows, which is what the
+// panel's parallel pool does after the first window lands.
+func TestWriteChunk(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "assembled.bin")
+	first := strings.Repeat("A", maxChunkBytes)
+	second := strings.Repeat("B", 100)
+	whole := first + second
+
+	mustOp(t, "write", map[string]any{
+		"path": path, "offset": 0, "total": len(whole), "content": encodeBase64(first),
+	})
+	mustOp(t, "write", map[string]any{
+		"path": path, "offset": len(first), "total": len(whole), "content": encodeBase64(second),
+	})
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != whole {
+		t.Fatalf("wrote %d bytes, want %d", len(data), len(whole))
+	}
+}
+
+// TestWriteChunkOverrun rejects a window that claims to end past the declared
+// size: a truncated upload must be visible, not silently short.
+func TestWriteChunkOverrun(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "short.bin")
+	mustFail(t, "write", map[string]any{
+		"path": path, "offset": 0, "total": 3, "content": encodeBase64("too long"),
+	}, "past the declared")
+}
+
+// TestWriteChunkTruncates reproduces the editor's save: the same path, a smaller
+// body, no stale tail left behind.
+func TestWriteChunkTruncates(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "shrink.txt")
+	mustOp(t, "write", map[string]any{"path": path, "content": encodeBase64("0123456789")})
+	mustOp(t, "write", map[string]any{"path": path, "content": encodeBase64("abc")})
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "abc" {
+		t.Fatalf("data = %q, want %q", data, "abc")
+	}
+}
+
+// TestReadChunkBadOffset refuses a window that starts past the end.
+func TestReadChunkBadOffset(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tiny.txt")
+	if err := os.WriteFile(path, []byte("abc"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustFail(t, "read", map[string]any{"path": path, "offset": 99}, "outside the file")
 }

@@ -16,12 +16,15 @@ import (
 	"syscall"
 )
 
-// Limits: the report is one POST, so a file read has to stay small. Reads larger
-// than this are refused rather than silently truncated — a truncated file would
-// look complete in an editor.
 const (
-	maxReadBytes  = 256 * 1024
-	maxWriteBytes = 256 * 1024
+	// A file may be any size, but one call carries at most a chunk. The panel
+	// walks a large file one chunk at a time, which is how Komari's transfer
+	// survives the same one-result-per-report transport. These are the ceilings
+	// the agent will honour; `maxChunkBytes` keeps one *reply* small.
+	maxTransferBytes = 8 * 1024 * 1024 * 1024
+	// How much of the file a single read or write may carry. Base64 inflates this
+	// to ~2.7 MiB on the wire, which is why the agent plane accepts a 4 MiB body.
+	maxChunkBytes = 2 * 1024 * 1024
 	// A search walks the tree, so it is the one operation that can take real
 	// time. Upstream caps it at 500 matches and a 90s call timeout; the same
 	// bounds apply here.
@@ -150,19 +153,13 @@ func runFileOp(requestID, op string, args map[string]any) fileResult {
 		if info.IsDir() {
 			return fail("path is a directory")
 		}
-		if info.Size() > maxReadBytes {
-			return fail(fmt.Sprintf("file is %d bytes; limit is %d", info.Size(), maxReadBytes))
+		if info.Size() > maxTransferBytes {
+			return fail(fmt.Sprintf("file is %d bytes; limit is %d", info.Size(), maxTransferBytes))
 		}
-		data, err := os.ReadFile(clean)
-		if err != nil {
-			return fail(err.Error())
-		}
-		return fileResult{RequestID: requestID, OK: true, Result: map[string]any{
-			"path": clean,
-			// Base64 so binary files survive the JSON hop; the UI decodes text.
-			"content": base64.StdEncoding.EncodeToString(data),
-			"size":    len(data),
-		}}
+		// A read is a window: `offset` selects where it starts and the window is
+		// never wider than one chunk. A small file still arrives whole in one
+		// reply, because `eof` says the window reached the end.
+		return readChunk(requestID, clean, info.Size(), args, fail)
 
 	case "write":
 		content, _ := args["content"].(string)
@@ -170,22 +167,10 @@ func runFileOp(requestID, op string, args map[string]any) fileResult {
 		if err != nil {
 			return fail("content must be base64")
 		}
-		if len(data) > maxWriteBytes {
-			return fail(fmt.Sprintf("content is %d bytes; limit is %d", len(data), maxWriteBytes))
+		if len(data) > maxChunkBytes {
+			return fail(fmt.Sprintf("content is %d bytes; one chunk carries at most %d", len(data), maxChunkBytes))
 		}
-		mode := os.FileMode(0o644)
-		if rawMode, ok := args["mode"].(string); ok && rawMode != "" {
-			var parsed uint32
-			if _, err := fmt.Sscanf(rawMode, "%o", &parsed); err == nil {
-				mode = os.FileMode(parsed)
-			}
-		}
-		if err := os.WriteFile(clean, data, mode.Perm()); err != nil {
-			return fail(err.Error())
-		}
-		return fileResult{RequestID: requestID, OK: true, Result: map[string]any{
-			"path": clean, "size": len(data),
-		}}
+		return writeChunk(requestID, clean, data, args, fail)
 
 	case "mkdir":
 		if err := os.MkdirAll(clean, 0o755); err != nil {
@@ -495,6 +480,149 @@ func parseID(raw any, label string) (int, error) {
 		return parsed, nil
 	default:
 		return 0, fmt.Errorf("%s must be a number or a numeric string", label)
+	}
+}
+
+// readChunk returns one window of a file, base64 so binaries survive the hop.
+//
+// `offset` defaults to 0 and `size` to one chunk. The reply always states where
+// the window started, how much it carried, and whether the file ended there, so
+// the caller can concatenate windows without guessing.
+func readChunk(requestID, path string, total int64, args map[string]any, fail func(string) fileResult) fileResult {
+	offset, err := intArg(args, "offset")
+	if err != nil {
+		return fail(err.Error())
+	}
+	if offset < 0 || int64(offset) > total {
+		return fail(fmt.Sprintf("offset %d is outside the file (%d bytes)", offset, total))
+	}
+	length, err := intArg(args, "size")
+	if err != nil {
+		return fail(err.Error())
+	}
+	if length <= 0 || length > maxChunkBytes {
+		length = maxChunkBytes
+	}
+	remaining := total - int64(offset)
+	if int64(length) > remaining {
+		length = int(remaining)
+	}
+
+	file, err := os.Open(path)
+	if err != nil {
+		return fail(err.Error())
+	}
+	defer file.Close()
+	if offset > 0 {
+		if _, err := file.Seek(int64(offset), io.SeekStart); err != nil {
+			return fail(err.Error())
+		}
+	}
+	data := make([]byte, length)
+	if _, err := io.ReadFull(file, data); err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+		return fail(err.Error())
+	}
+	position := int64(offset) + int64(len(data))
+	return fileResult{RequestID: requestID, OK: true, Result: map[string]any{
+		"path": path,
+		// Base64 so binary files survive the JSON hop; the UI decodes text.
+		"content": base64.StdEncoding.EncodeToString(data),
+		"size":    len(data),
+		"total":   total,
+		"offset":  int64(offset),
+		"next":    position,
+		"eof":     position >= total,
+	}}
+}
+
+// writeChunk writes one window of a file.
+//
+// The first window (`offset` absent or 0) truncates the file; later windows
+// write in place. `total` is optional and, when given, must be reached by the
+// window that claims the end — a short upload is then a visible failure instead
+// of a silently truncated file.
+func writeChunk(requestID, path string, data []byte, args map[string]any, fail func(string) fileResult) fileResult {
+	offset, err := intArg(args, "offset")
+	if err != nil {
+		return fail(err.Error())
+	}
+	if offset < 0 || offset > maxTransferBytes {
+		return fail(fmt.Sprintf("offset %d is out of range", offset))
+	}
+	mode := os.FileMode(0o644)
+	if rawMode, ok := args["mode"].(string); ok && rawMode != "" {
+		var parsed uint32
+		if _, err := fmt.Sscanf(rawMode, "%o", &parsed); err == nil {
+			mode = os.FileMode(parsed)
+		}
+	}
+	flags := os.O_WRONLY | os.O_CREATE
+	if offset == 0 {
+		flags |= os.O_TRUNC
+	}
+	file, err := os.OpenFile(path, flags, mode.Perm())
+	if err != nil {
+		return fail(err.Error())
+	}
+	defer file.Close()
+	if offset > 0 {
+		if _, err := file.Seek(int64(offset), io.SeekStart); err != nil {
+			return fail(err.Error())
+		}
+	}
+	if _, err := file.Write(data); err != nil {
+		return fail(err.Error())
+	}
+	position := int64(offset) + int64(len(data))
+	result := map[string]any{
+		"path": path, "size": len(data), "offset": int64(offset), "next": position,
+	}
+	if _, present := args["total"]; present {
+		total, err := intArg(args, "total")
+		if err != nil {
+			return fail(err.Error())
+		}
+		if total <= 0 {
+			return fail("total must be a positive number")
+		}
+		if position < int64(total) {
+			result["eof"] = false
+			result["total"] = total
+		} else if position > int64(total) {
+			return fail(fmt.Sprintf("wrote %d bytes, past the declared %d", position, total))
+		} else {
+			result["eof"] = true
+			result["total"] = total
+		}
+	}
+	return fileResult{RequestID: requestID, OK: true, Result: result}
+}
+
+// intArg reads one numeric argument. JSON numbers arrive as float64, but the
+// panel also sends integers as strings on the query path, so both are accepted.
+func intArg(args map[string]any, key string) (int, error) {
+	raw, present := args[key]
+	if !present || raw == nil {
+		return 0, nil
+	}
+	switch value := raw.(type) {
+	case float64:
+		return int(value), nil
+	case int:
+		return value, nil
+	case int64:
+		return int(value), nil
+	case string:
+		if value == "" {
+			return 0, nil
+		}
+		parsed, err := strconv.Atoi(value)
+		if err != nil {
+			return 0, fmt.Errorf("%s must be a number", key)
+		}
+		return parsed, nil
+	default:
+		return 0, fmt.Errorf("%s must be a number", key)
 	}
 }
 

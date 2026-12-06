@@ -79,6 +79,14 @@ export interface ProbeFileOp {
     isDir?: boolean
     mode?: string
     modTime?: number
+    /** Whole file size, present on a chunked read. */
+    total?: number
+    /** Where the chunk started. */
+    offset?: number
+    /** Where the next chunk starts. */
+    next?: number
+    /** Whether the chunk reached the end of the file. */
+    eof?: boolean
   }
   error?: string
   endedAt?: number

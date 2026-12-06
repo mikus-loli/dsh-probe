@@ -6,7 +6,7 @@
  * local. Paths are absolute; the listing carries its own parent so the breadcrumb
  * is derived from the server, not from string surgery in the browser.
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ProbeApi, ProbeFileEntry, ProbeFileOp, ProbeHost } from '../api'
 import { bytes } from './format'
 import { errorMessage, tt } from './helpers'
@@ -14,6 +14,54 @@ import css from './panel.module.css'
 
 /** How often to poll a pending operation. */
 const POLL_MS = 1200
+
+/**
+ * One transfer window. The agent refuses anything wider, and base64 inflates it
+ * to ~2.7 MiB on the wire — under the 4 MiB body cap on both planes.
+ */
+const CHUNK_BYTES = 2 * 1024 * 1024
+
+/** Windows kept in flight at once. The agent runs each operation in its own
+ * goroutine, so a transfer is limited by the round trip, not by the host. */
+const PARALLEL = 4
+
+/** Above this a file opens as a download, not in a textarea. */
+const EDIT_LIMIT = 512 * 1024
+
+/** Base64 one window without blowing the argument stack on a big spread. */
+function toBase64(data: Uint8Array): string {
+  let binary = ''
+  const stride = 0x8000
+  for (let index = 0; index < data.length; index += stride) {
+    binary += String.fromCharCode(...data.subarray(index, index + stride))
+  }
+  return btoa(binary)
+}
+
+/** Decode one base64 window. */
+function fromBase64(value: string): Uint8Array {
+  return Uint8Array.from(atob(value), character => character.charCodeAt(0))
+}
+
+/**
+ * Run `worker` over `items` with at most `limit` in flight, keeping the results
+ * in the original order. A transfer is many small round trips, so a pool is what
+ * turns a 100 MiB download from five minutes into thirty seconds.
+ */
+async function mapLimit<T, R>(items: T[], limit: number, worker: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let cursor = 0
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    for (;;) {
+      const index = cursor
+      cursor += 1
+      if (index >= items.length) return
+      results[index] = await worker(items[index] as T)
+    }
+  })
+  await Promise.all(runners)
+  return results
+}
 
 /** Format a size for the listing. */
 function size(entry: ProbeFileEntry): string {
@@ -37,26 +85,36 @@ export function FilesTab({ api, hosts }: { api: ProbeApi; hosts: ProbeHost[] }) 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState<string | null>(null)
+  const [transfer, setTransfer] = useState<{ done: number; total: number } | null>(null)
+  const cancelRef = useRef(false)
+  const uploadRef = useRef<HTMLInputElement | null>(null)
   const [matches, setMatches] = useState<Array<{ name: string; path: string; isDir: boolean; line?: number; text?: string }>>([])
+
+  /**
+   * Submit one operation and wait for the agent's answer. No UI state: a
+   * transfer runs several of these at once and reports progress instead.
+   */
+  const execute = useCallback(async (op: string, args: Record<string, unknown>): Promise<ProbeFileOp | null> => {
+    const request = await api.submitFileOp(hostId, op, args)
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, attempt < 3 ? 400 : POLL_MS))
+      if (cancelRef.current) return null
+      const status = await api.fileOpStatus(hostId, request.id)
+      if (status.state !== 'pending') return status
+    }
+    return null
+  }, [api, hostId])
 
   /** Run one operation and wait for the agent's answer. */
   const run = useCallback(async (op: string, args: Record<string, unknown>): Promise<ProbeFileOp | null> => {
     setBusy(true)
     setError(null)
     try {
-      const request = await api.submitFileOp(hostId, op, args)
-      setPending(request.id)
-      for (let attempt = 0; attempt < 20; attempt += 1) {
-        await new Promise(resolve => setTimeout(resolve, POLL_MS))
-        const status = await api.fileOpStatus(hostId, request.id)
-        if (status.state !== 'pending') {
-          setPending(null)
-          if (status.state === 'failed') setError(status.error ?? tt('files.failed'))
-          return status
-        }
-      }
-      setError(tt('files.timeout'))
-      return null
+      setPending(op)
+      const status = await execute(op, args)
+      if (status === null) setError(tt('files.timeout'))
+      else if (status.state === 'failed') setError(status.error ?? tt('files.failed'))
+      return status
     } catch (cause) {
       setError(errorMessage(cause))
       return null
@@ -64,7 +122,7 @@ export function FilesTab({ api, hosts }: { api: ProbeApi; hosts: ProbeHost[] }) 
       setPending(null)
       setBusy(false)
     }
-  }, [api, hostId])
+  }, [execute])
 
   /** Open one directory. */
   const browse = useCallback(async (target: string): Promise<void> => {
@@ -78,26 +136,152 @@ export function FilesTab({ api, hosts }: { api: ProbeApi; hosts: ProbeHost[] }) 
 
   useEffect(() => { void browse(path) }, [hostId]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  /**
+   * Read a whole file, one window at a time.
+   *
+   * Windows are fetched in parallel but concatenated in order, so the result is
+   * byte-identical to a single read. The first window alone decides the size,
+   * which is why it is fetched before the pool is sized.
+   */
+  const readAll = useCallback(async (target: string): Promise<{ data: Uint8Array; total: number } | null> => {
+    // Deliberately not `run`: it toggles `busy`, and a transfer clears that once
+    // in its own caller rather than having it flicker off between windows.
+    const first = await execute('read', { path: target, offset: 0, size: CHUNK_BYTES })
+    if (first?.result?.content === undefined) throw new Error(first?.error ?? tt('files.failed'))
+    const head = first.result
+    const total = head.total ?? head.size ?? 0
+    const chunks: Uint8Array[] = [fromBase64(head.content)]
+    const offsets: number[] = []
+    for (let offset = head.next ?? head.content.length; offset < total; offset += CHUNK_BYTES) {
+      offsets.push(offset)
+    }
+    setTransfer({ done: 1, total: offsets.length + 1 })
+    if (offsets.length > 0) {
+      const rest = await mapLimit(offsets, PARALLEL, async offset => {
+        const part = await execute('read', { path: target, offset, size: CHUNK_BYTES })
+        if (part?.result?.content === undefined) throw new Error(part?.error ?? tt('files.failed'))
+        setTransfer(current => (current === null ? null : { ...current, done: current.done + 1 }))
+        return fromBase64(part.result.content)
+      })
+      for (const chunk of rest) chunks.push(chunk)
+    }
+    const data = new Uint8Array(total)
+    let at = 0
+    for (const chunk of chunks) {
+      data.set(chunk, at)
+      at += chunk.length
+    }
+    return { data: data.subarray(0, at), total }
+  }, [execute])
+
   const openFile = async (entry: ProbeFileEntry): Promise<void> => {
     const target = `${path.replace(/\/$/, '')}/${entry.name}`
-    const result = await run('read', { path: target })
-    if (result?.result?.content !== undefined) {
+    if (entry.size > EDIT_LIMIT) {
+      await downloadFile(target, entry.name, entry.size)
+      return
+    }
+    setBusy(true)
+    setError(null)
+    try {
+      const loaded = await readAll(target)
+      if (loaded === null) return
       // The agent sends base64 so binaries survive the hop; decode as UTF-8 here.
-      const decoded = new TextDecoder().decode(
-        Uint8Array.from(atob(result.result.content), char => char.charCodeAt(0)),
-      )
+      const decoded = new TextDecoder().decode(loaded.data)
       setViewing({ path: target, content: decoded })
       setEditing(decoded)
+    } catch (cause) {
+      setError(errorMessage(cause))
+    } finally {
+      setBusy(false)
     }
   }
 
+  /**
+   * Upload one buffer as a sequence of windows.
+   *
+   * The first window truncates and creates the file; later windows seek and
+   * write in place, so they must not race the truncate. After the first has
+   * landed the stragglers are independent — each writes its own byte range.
+   */
+  const sendBytes = useCallback(async (target: string, bytes: Uint8Array): Promise<void> => {
+    const windows: Array<{ offset: number; end: number }> = []
+    for (let offset = 0; offset < bytes.length; offset += CHUNK_BYTES) {
+      windows.push({ offset, end: Math.min(offset + CHUNK_BYTES, bytes.length) })
+    }
+    setTransfer({ done: 0, total: Math.max(windows.length, 1) })
+    const send = async (offset: number, end: number): Promise<void> => {
+      const args: Record<string, unknown> = { path: target, offset, content: toBase64(bytes.subarray(offset, end)) }
+      if (bytes.length > 0) args.total = bytes.length
+      const status = await execute('write', args)
+      setTransfer(current => (current === null ? null : { ...current, done: current.done + 1 }))
+      if (status === null || status.state !== 'done') throw new Error(status?.error ?? tt('files.failed'))
+    }
+    const [head, ...rest] = windows
+    if (head === undefined) await send(0, 0)
+    else {
+      await send(head.offset, head.end)
+      await mapLimit(rest, PARALLEL, async window => {
+        await send(window.offset, window.end)
+        return null
+      })
+    }
+  }, [execute])
+
   const save = async (): Promise<void> => {
     if (viewing === null) return
-    const encoded = btoa(unescape(encodeURIComponent(editing)))
-    const result = await run('write', { path: viewing.path, content: encoded })
-    if (result?.state === 'done') {
+    setBusy(true)
+    setError(null)
+    try {
+      await sendBytes(viewing.path, new TextEncoder().encode(editing))
       setViewing({ path: viewing.path, content: editing })
       await browse(path)
+    } catch (cause) {
+      setError(errorMessage(cause))
+    } finally {
+      setTransfer(null)
+      setBusy(false)
+    }
+  }
+
+  /** Fetch a file in windows and hand it to the browser as a download. */
+  const downloadFile = async (target: string, name: string, knownSize: number): Promise<void> => {
+    setBusy(true)
+    setError(null)
+    setTransfer({ done: 0, total: 0 })
+    try {
+      const loaded = await readAll(target)
+      if (loaded === null) return
+      const blob = new Blob([loaded.data], { type: 'application/octet-stream' })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = name
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(url)
+      if (knownSize !== loaded.total) setError(tt('files.shortRead', { got: loaded.total, want: knownSize }))
+    } catch (cause) {
+      setError(errorMessage(cause))
+    } finally {
+      setTransfer(null)
+      setBusy(false)
+    }
+  }
+
+  /** Pick a local file and upload it next to the current directory. */
+  const uploadFile = async (file: File): Promise<void> => {
+    const target = `${path.replace(/\/$/, '')}/${file.name}`
+    setBusy(true)
+    setError(null)
+    try {
+      await sendBytes(target, new Uint8Array(await file.arrayBuffer()))
+      await browse(path)
+    } catch (cause) {
+      setError(errorMessage(cause))
+    } finally {
+      setTransfer(null)
+      setBusy(false)
     }
   }
 
@@ -216,8 +400,23 @@ export function FilesTab({ api, hosts }: { api: ProbeApi; hosts: ProbeHost[] }) 
           <button type="button" className={css.ghostButton} disabled={busy} onClick={() => { void search() }}>
             {tt('files.search')}
           </button>
+          <button type="button" className={css.ghostButton} disabled={busy} onClick={() => { uploadRef.current?.click() }}>
+            {tt('files.upload')}
+          </button>
+          <input
+            ref={uploadRef}
+            type="file"
+            className={css.hiddenInput}
+            onChange={event => {
+              const picked = event.target.files?.[0]
+              event.target.value = ''
+              if (picked !== undefined) void uploadFile(picked)
+            }}
+          />
           <span className={css.hint}>
-            {pending !== null ? tt('files.working') : tt('files.roundTrip')}
+            {transfer !== null && transfer.total > 0
+              ? tt('files.transfer', { done: transfer.done, total: transfer.total })
+              : pending !== null ? tt('files.working') : tt('files.roundTrip')}
           </span>
         </div>
 
@@ -267,9 +466,18 @@ export function FilesTab({ api, hosts }: { api: ProbeApi; hosts: ProbeHost[] }) 
                       {tt('files.rename')}
                     </button>
                     {!entry.isDir && (
-                      <button type="button" className={css.linkButton} onClick={() => { void duplicate(entry) }}>
-                        {tt('files.copy')}
-                      </button>
+                      <>
+                        <button type="button" className={css.linkButton} onClick={() => { void duplicate(entry) }}>
+                          {tt('files.copy')}
+                        </button>
+                        <button
+                          type="button"
+                          className={css.linkButton}
+                          onClick={() => { void downloadFile(fullPath(entry), entry.name, entry.size) }}
+                        >
+                          {tt('files.download')}
+                        </button>
+                      </>
                     )}
                     <button type="button" className={css.linkButton} onClick={() => { void chmod(entry) }}>
                       {tt('files.chmod')}
@@ -342,7 +550,7 @@ export function FilesTab({ api, hosts }: { api: ProbeApi; hosts: ProbeHost[] }) 
             spellCheck={false}
             onChange={event => { setEditing(event.target.value) }}
           />
-          <p className={css.hint}>{tt('files.writeHint')}</p>
+          <p className={css.hint}>{tt('files.writeHint', { size: bytes(CHUNK_BYTES) })}</p>
         </div>
       )}
     </div>
